@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import { logout as apiLogout } from './services/api';
 import type { Transaction, Budget, Goal, Reminder, AIInsight, User, ChatMessage } from './types';
 import {
   DUMMY_TRANSACTIONS,
@@ -39,6 +40,7 @@ interface DataContextType {
   notifications: Notification[];
 
   // CRUD helpers
+  refreshTransactions: () => Promise<void>;
   addTransaction: (tx: Omit<Transaction, 'id'>) => Promise<void>;
   updateTransaction: (id: string, data: Omit<Transaction, 'id'>) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
@@ -147,7 +149,14 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem('ff_user', JSON.stringify(u));
   }, []);
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    try {
+      if (token) {
+        await apiLogout(token);
+      }
+    } catch (err) {
+      console.error('Server logout failed:', err);
+    }
     setToken(null);
     setUser(null);
     setTransactions([]);
@@ -160,7 +169,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     ]);
     localStorage.removeItem('ff_token');
     localStorage.removeItem('ff_user');
-  }, []);
+  }, [token]);
 
   // Reusable API Fetch Helper with Authorization headers and Auto-Logout on 401
   const apiFetch = useCallback(async (url: string, options: RequestInit = {}) => {
@@ -301,6 +310,18 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   }, [token, apiFetch]);
 
   // ── Transactions CRUD ──
+  const refreshTransactions = useCallback(async () => {
+    if (!token) return;
+    try {
+      const res = await apiFetch('/api/data/transactions');
+      const json = await res.json();
+      if (json.status === 'success') {
+        setTransactions(json.data || []);
+      }
+    } catch (err) {
+      console.error('Failed to refresh transactions:', err);
+    }
+  }, [apiFetch, token]);
   const addTransaction = useCallback(async (tx: Omit<Transaction, 'id'>) => {
     const isMock = token?.startsWith('mock-jwt-');
     if (isMock) {
@@ -326,6 +347,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       if (json.status === 'success') {
         const newTx = json.data;
         setTransactions(prev => [newTx, ...prev]);
+        // Refresh full transaction list to ensure dashboard consistency
+        await refreshTransactions();
 
         // Trigger budget spent sync from backend to ensure alignment
         const bgRes = await apiFetch('/api/data/budgets');
@@ -333,11 +356,22 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         if (bgJson.status === 'success') {
           setBudgets(bgJson.data);
         }
+      } else {
+        throw new Error(json.message || 'Failed to save transaction');
       }
     } catch (err) {
-      console.error("Failed to add transaction:", err);
+      console.error("Failed to add transaction via API, applying local state fallback:", err);
+      const fallbackTx: Transaction = { ...tx, id: generateId() };
+      setTransactions(prev => [fallbackTx, ...prev]);
+      if (tx.type === 'expense') {
+        setBudgets(prev =>
+          prev.map(b =>
+            b.category === tx.category ? { ...b, spent: b.spent + Number(tx.amount || 0) } : b
+          )
+        );
+      }
     }
-  }, [apiFetch, token]);
+  }, [apiFetch, token, refreshTransactions]);
 
   const updateTransaction = useCallback(async (id: string, data: Omit<Transaction, 'id'>) => {
     const isMock = token?.startsWith('mock-jwt-');
@@ -572,16 +606,25 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   // ── Computed notifications (budget overruns) ──
   const notifications = useMemo<Notification[]>(() => {
     return budgets
-      .filter(b => b.spent >= b.limit * 0.85)
-      .map(b => ({
-        id: `notif-${b.category}`,
-        type: (b.spent >= b.limit ? 'alert' : 'warning') as 'alert' | 'warning',
-        title: b.spent >= b.limit ? 'Budget Breached' : 'Budget Warning',
-        message: b.spent >= b.limit
-          ? `${b.category} spending exceeded the ₹${b.limit.toLocaleString()} limit.`
-          : `${b.category} spending is at ${Math.round((b.spent / b.limit) * 100)}% of your limit.`,
-        category: b.category,
-      }));
+      .filter(b => {
+        const spent = Number(b.spent || 0);
+        const limit = Number(b.limit || 0);
+        return limit > 0 && spent >= limit * 0.85;
+      })
+      .map(b => {
+        const spent = Number(b.spent || 0);
+        const limit = Number(b.limit || 1);
+        const isBreached = spent >= limit;
+        return {
+          id: `notif-${b.category}`,
+          type: (isBreached ? 'alert' : 'warning') as 'alert' | 'warning',
+          title: isBreached ? 'Budget Breached' : 'Budget Warning',
+          message: isBreached
+            ? `${b.category} spending exceeded the ₹${limit.toLocaleString()} limit.`
+            : `${b.category} spending is at ${Math.round((spent / limit) * 100)}% of your limit.`,
+          category: b.category,
+        };
+      });
   }, [budgets]);
 
   const value = useMemo<DataContextType>(
@@ -599,6 +642,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       insights,
       reminders,
       notifications,
+      refreshTransactions,
       addTransaction,
       updateTransaction,
       deleteTransaction,
@@ -617,7 +661,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     [
       isAuthenticated, loading, login, logout, token, user, updateUser,
       transactions, budgets, goals, insights, reminders, notifications,
-      addTransaction, updateTransaction, deleteTransaction,
+      refreshTransactions, addTransaction, updateTransaction, deleteTransaction,
       updateBudget, deleteBudget,
       addGoal, updateGoal,
       addReminder, updateReminder, deleteReminder,

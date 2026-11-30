@@ -8,8 +8,8 @@ import { useData } from '../DataContext';
 export default function Profile() {
   const { user } = useData();
 
-  const displayName = user?.name || 'User';
-  const initial = displayName[0].toUpperCase();
+  const displayName = (user?.name || user?.email?.split('@')[0] || 'User').trim();
+  const initial = (displayName[0] || 'U').toUpperCase();
   const email = user?.email || '';
 
   return (

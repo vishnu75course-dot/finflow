@@ -1,5 +1,5 @@
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { 
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   BarChart, Bar, Cell, PieChart, Pie, Line, ComposedChart
@@ -22,7 +22,22 @@ export default function Dashboard() {
   const currency = user?.currency || '₹';
   const [timeframe, setTimeframe] = useState<'7d' | '30d' | '1y'>('7d');
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState<string>('current');
+  const [isMounted, setIsMounted] = useState(false);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    setIsMounted(true);
+  }, []);
+
+  // Auto-select reporting month if Transactions page signalled one (e.g. after OCR save)
+  useEffect(() => {
+    const signalMonth = localStorage.getItem('ff_dashboard_month');
+    if (signalMonth) {
+      setSelectedMonth(signalMonth);
+      localStorage.removeItem('ff_dashboard_month');
+    }
+  }, []);
 
   const highlightDates = useMemo(() => {
     return transactions.map(tx => new Date(tx.date));
@@ -32,38 +47,85 @@ export default function Dashboard() {
     return (reminders || []).filter(r => r.status === 'pending').map(r => new Date(r.dueDate));
   }, [reminders]);
 
-  const stats = useMemo(() => {
-    // Baseline Period Stats (Current Month)
-    const currentMonth = new Date().getMonth();
-    const currentYear = new Date().getFullYear();
-    
-    const monthlyTransactions = transactions.filter(tx => {
+  // Unique reporting months detected across all transactions
+  const availableMonths = useMemo(() => {
+    const now = new Date();
+    const currentKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const currentLabel = `${now.toLocaleString('en-US', { month: 'short' })} ${now.getFullYear()} (Current)`;
+
+    const map = new Map<string, string>();
+    map.set('current', currentLabel);
+
+    transactions.forEach(tx => {
       const d = new Date(tx.date);
-      return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+      if (!isNaN(d.getTime())) {
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        const label = `${d.toLocaleString('en-US', { month: 'short' })} ${d.getFullYear()}`;
+        if (key !== currentKey && !map.has(key)) {
+          map.set(key, label);
+        }
+      }
     });
 
-    const monthlyIncomeActual = monthlyTransactions.filter(tx => tx.type === 'income').reduce((sum, tx) => sum + tx.amount, 0);
-    const monthlyExpenseActual = monthlyTransactions.filter(tx => tx.type === 'expense').reduce((sum, tx) => sum + tx.amount, 0);
+    return Array.from(map.entries()).map(([value, label]) => ({ value, label }));
+  }, [transactions]);
+
+  const stats = useMemo(() => {
+    const now = new Date();
+    let targetYear = now.getFullYear();
+    let targetMonth = now.getMonth();
+    let periodLabel = `${now.toLocaleString('en-US', { month: 'long' })} ${targetYear}`;
+
+    if (selectedMonth !== 'current') {
+      const parts = selectedMonth.split('-');
+      if (parts.length === 2) {
+        const y = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10) - 1;
+        if (!isNaN(y) && !isNaN(m)) {
+          targetYear = y;
+          targetMonth = m;
+          const targetObj = new Date(targetYear, targetMonth, 1);
+          periodLabel = `${targetObj.toLocaleString('en-US', { month: 'long' })} ${targetYear}`;
+        }
+      }
+    }
+
+    // Filter transactions strictly for the active reporting period
+    const monthlyTransactions = transactions.filter(tx => {
+      const d = new Date(tx.date);
+      return d.getMonth() === targetMonth && d.getFullYear() === targetYear;
+    });
+
+    const monthlyIncomeActual = monthlyTransactions
+      .filter(tx => tx.type === 'income')
+      .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+    const monthlyExpenseActual = monthlyTransactions
+      .filter(tx => tx.type === 'expense')
+      .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
     const monthlyBalance = monthlyIncomeActual - monthlyExpenseActual;
     
-    // Use the user's fixed monthly income as the denominator for consistency (Optimization)
+    // Baseline income comparison
     const baselineIncome = user?.monthlyIncome || monthlyIncomeActual || 50000;
     const monthlySavingsRate = baselineIncome > 0 ? ((baselineIncome - monthlyExpenseActual) / baselineIncome) * 100 : 0;
 
-    // 3. Selective Context (Daily/Filtered)
+    // Daily/Filtered Context (when calendar day is selected)
     const dataToView = selectedDate 
       ? transactions.filter(tx => new Date(tx.date).toDateString() === selectedDate.toDateString()) 
       : monthlyTransactions;
     
-    const viewIncome = dataToView.filter(tx => tx.type === 'income').reduce((sum, tx) => sum + tx.amount, 0);
-    const viewExpense = dataToView.filter(tx => tx.type === 'expense').reduce((sum, tx) => sum + tx.amount, 0);
+    const viewIncome = dataToView
+      .filter(tx => tx.type === 'income')
+      .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+    const viewExpense = dataToView
+      .filter(tx => tx.type === 'expense')
+      .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
     
-    // Group expenses by category for the view
+    // Group expenses by category
     const categoryMap: Record<string, number> = {};
     dataToView
       .filter(tx => tx.type === 'expense')
       .forEach(tx => {
-        categoryMap[tx.category] = (categoryMap[tx.category] || 0) + tx.amount;
+        categoryMap[tx.category] = (categoryMap[tx.category] || 0) + Number(tx.amount || 0);
       });
     
     const categoryData = Object.entries(categoryMap)
@@ -79,9 +141,12 @@ export default function Dashboard() {
       monthlyIncomeActual,
       monthlyExpenseActual,
       baselineIncome,
-      monthlyTransactions
+      monthlyTransactions,
+      targetYear,
+      targetMonth,
+      periodLabel
     };
-  }, [transactions, selectedDate, user]);
+  }, [transactions, selectedDate, selectedMonth, user]);
 
   const COLORS = ['#4F46E5', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899'];
 
@@ -93,16 +158,18 @@ export default function Dashboard() {
 
   const currentWeek = useMemo(() => getWeekOfMonth(new Date()), []);
 
-  // Shared aggregation helper to compute income, expense, efficiency from a transaction list
+  // Shared aggregation helper to compute income, expense, efficiency
   const aggregateTxs = (txList: typeof transactions) => {
-    const income = txList.filter(tx => tx.type === 'income').reduce((s, t) => s + t.amount, 0);
-    const expense = txList.filter(tx => tx.type === 'expense').reduce((s, t) => s + t.amount, 0);
+    const income = txList.filter(tx => tx.type === 'income').reduce((s, t) => s + Number(t.amount || 0), 0);
+    const expense = txList.filter(tx => tx.type === 'expense').reduce((s, t) => s + Number(t.amount || 0), 0);
     const efficiency = income > 0 ? Math.max(0, Math.min(100, ((income - expense) / income) * 100)) : 0;
     return { income, expense, efficiency };
   };
 
   const dynamicChartData = useMemo(() => {
     const now = new Date();
+    const targetYear = stats.targetYear;
+    const targetMonth = stats.targetMonth;
 
     // Single date view: show exact totals for the selected day
     if (selectedDate) {
@@ -113,10 +180,11 @@ export default function Dashboard() {
       return [{ name: label, ...aggregateTxs(dayTxs) }];
     }
 
-    // Last 7 Days: one point per day of the current week (Sun–Sat)
+    // Last 7 Days: one point per day of the week
     if (timeframe === '7d') {
-      const startOfWeek = new Date(now);
-      startOfWeek.setDate(now.getDate() - now.getDay());
+      const refDate = selectedMonth === 'current' ? now : new Date(targetYear, targetMonth, 15);
+      const startOfWeek = new Date(refDate);
+      startOfWeek.setDate(refDate.getDate() - refDate.getDay());
       startOfWeek.setHours(0, 0, 0, 0);
 
       return Array.from({ length: 7 }).map((_, i) => {
@@ -130,20 +198,18 @@ export default function Dashboard() {
       });
     }
 
-    // Last 30 Days: 4 calendar weeks of the current month (Week 1 = 1st–7th, etc.)
+    // Last 30 Days: 4 calendar weeks of the active reporting month
     if (timeframe === '30d') {
-      const year = now.getFullYear();
-      const month = now.getMonth();
       const weekRanges = [
         { start: 1,  end: 7  },
         { start: 8,  end: 14 },
         { start: 15, end: 21 },
-        { start: 22, end: 31 }, // covers remaining days (28/29/30/31)
+        { start: 22, end: 31 },
       ];
 
       return weekRanges.map(({ start, end }, i) => {
-        const startDate = new Date(year, month, start, 0, 0, 0, 0);
-        const endDate   = new Date(year, month, end, 23, 59, 59, 999);
+        const startDate = new Date(targetYear, targetMonth, start, 0, 0, 0, 0);
+        const endDate   = new Date(targetYear, targetMonth, end, 23, 59, 59, 999);
 
         const periodTxs = transactions.filter(tx => {
           const d = new Date(tx.date);
@@ -153,19 +219,31 @@ export default function Dashboard() {
       });
     }
 
-    // Overall 1 Year: one point per calendar month (Jan–Dec) of the current year
+    // Overall 1 Year: one point per calendar month of the active year
     return Array.from({ length: 12 }).map((_, i) => {
-      const d = new Date(now.getFullYear(), i, 1);
+      const d = new Date(targetYear, i, 1);
       const label = d.toLocaleDateString('en-US', { month: 'short' });
       const monthTxs = transactions.filter(tx => {
         const tDate = new Date(tx.date);
-        return tDate.getMonth() === i && tDate.getFullYear() === now.getFullYear();
+        return tDate.getMonth() === i && tDate.getFullYear() === targetYear;
       });
       return { name: label, ...aggregateTxs(monthTxs) };
     });
-  }, [timeframe, selectedDate, transactions]);
+  }, [timeframe, selectedDate, selectedMonth, stats.targetYear, stats.targetMonth, transactions]);
 
   const activeChartData = dynamicChartData;
+
+  // Recent Account Activity: show latest transactions across the account (or filtered by selected day)
+  const recentAccountActivity = useMemo(() => {
+    if (selectedDate) {
+      return transactions
+        .filter(tx => new Date(tx.date).toDateString() === selectedDate.toDateString())
+        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    }
+    return [...transactions]
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .slice(0, 5);
+  }, [transactions, selectedDate]);
 
   if (loading) {
     return (
@@ -177,6 +255,41 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
+      {/* Top Header Controls with Reporting Month Selector */}
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-900">Dashboard</h2>
+          <p className="text-xs sm:text-sm text-slate-500">
+            {selectedDate 
+              ? `Filtered by day: ${selectedDate.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}` 
+              : `Overview for ${stats.periodLabel}`
+            }
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 shadow-xs">
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Reporting Month:</span>
+            <select
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="text-xs font-bold text-slate-800 bg-transparent border-none outline-none cursor-pointer"
+            >
+              {availableMonths.map(m => (
+                <option key={m.value} value={m.value}>{m.label}</option>
+              ))}
+            </select>
+          </div>
+          {selectedDate && (
+            <button
+              onClick={() => setSelectedDate(null)}
+              className="px-3 py-2 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded-xl text-xs font-bold transition-colors cursor-pointer border border-rose-200"
+            >
+              Clear Day Filter
+            </button>
+          )}
+        </div>
+      </div>
+
       {notifications.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {notifications.slice(0, 2).map(notif => (
@@ -212,10 +325,12 @@ export default function Dashboard() {
               <Wallet size={20} />
             </div>
             <span className="text-emerald-300 text-xs font-black bg-white/10 px-2 py-1 rounded-lg border border-white/10">
-              Current Month
+              {selectedMonth === 'current' ? 'Current Month' : stats.periodLabel}
             </span>
           </div>
-          <p className="text-indigo-100 text-xs font-black uppercase tracking-widest mb-1">Monthly Balance</p>
+          <p className="text-indigo-100 text-xs font-black uppercase tracking-widest mb-1">
+            {selectedMonth === 'current' ? 'Monthly Balance' : `${stats.periodLabel} Balance`}
+          </p>
           <h3 className="text-3xl font-black mt-1">{currency}{stats.balance.toLocaleString()}</h3>
         </div>
 
@@ -225,14 +340,14 @@ export default function Dashboard() {
               <ArrowUpRight size={20} />
             </div>
             <span className="text-white/80 text-[10px] font-black uppercase tracking-widest">
-              {selectedDate ? 'Daily' : 'Baseline'}
+              {selectedDate ? 'Daily' : (selectedMonth === 'current' ? 'Baseline' : stats.periodLabel)}
             </span>
           </div>
           <p className="text-indigo-100 text-xs font-black uppercase tracking-widest mb-1">
-            {selectedDate ? 'Date Income' : 'Expected Income'}
+            {selectedDate ? 'Date Income' : (selectedMonth === 'current' ? 'Expected Income' : `${stats.periodLabel} Income`)}
           </p>
           <h3 className="text-3xl font-black mt-1">
-            {currency}{(selectedDate ? stats.income : stats.baselineIncome).toLocaleString()}
+            {currency}{(selectedDate ? stats.income : (selectedMonth === 'current' ? stats.baselineIncome : stats.monthlyIncomeActual)).toLocaleString()}
           </h3>
         </div>
 
@@ -242,7 +357,7 @@ export default function Dashboard() {
               <ArrowDownRight size={20} />
             </div>
             <span className="text-white/80 text-[10px] font-black uppercase tracking-widest">
-              {selectedDate ? 'Daily' : 'Monthly'}
+              {selectedDate ? 'Daily' : (selectedMonth === 'current' ? 'Monthly' : stats.periodLabel)}
             </span>
           </div>
           <p className="text-indigo-100 text-xs font-black uppercase tracking-widest mb-1">
@@ -256,7 +371,7 @@ export default function Dashboard() {
             <div className="w-10 h-10 bg-white/20 rounded-xl flex items-center justify-center">
               <TrendingUp size={20} />
             </div>
-            <span className="text-white/80 text-[10px] font-black uppercase tracking-widest">M-O-M Reliability</span>
+            <span className="text-white/80 text-[10px] font-black uppercase tracking-widest">Efficiency</span>
           </div>
           <p className="text-indigo-100 text-xs font-black uppercase tracking-widest mb-1">Efficiency Ratio</p>
           <div className="flex items-baseline gap-2 mt-1">
@@ -287,25 +402,27 @@ export default function Dashboard() {
               <option value="1y">Overall 1 Year</option>
             </select>
           </div>
-          <div className="h-[300px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={activeChartData}>
-                <defs>
-                  <linearGradient id="colorIncome" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#4F46E5" stopOpacity={0.1}/>
-                    <stop offset="95%" stopColor="#4F46E5" stopOpacity={0}/>
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
-                <Tooltip 
-                  contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
-                />
-                <Area type="monotone" dataKey="income" stroke="#4F46E5" fillOpacity={1} fill="url(#colorIncome)" strokeWidth={3} />
-                <Area type="monotone" dataKey="expense" stroke="#F43F5E" fillOpacity={0} strokeWidth={3} strokeDasharray="5 5" />
-              </AreaChart>
-            </ResponsiveContainer>
+          <div className="h-[300px] w-full min-w-0">
+            {isMounted && (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
+                <AreaChart data={activeChartData}>
+                  <defs>
+                    <linearGradient id="colorIncome" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#4F46E5" stopOpacity={0.1}/>
+                      <stop offset="95%" stopColor="#4F46E5" stopOpacity={0}/>
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
+                  <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
+                  <Tooltip 
+                    contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
+                  />
+                  <Area type="monotone" dataKey="income" stroke="#4F46E5" fillOpacity={1} fill="url(#colorIncome)" strokeWidth={3} />
+                  <Area type="monotone" dataKey="expense" stroke="#F43F5E" fillOpacity={0} strokeWidth={3} strokeDasharray="5 5" />
+                </AreaChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 
@@ -334,12 +451,14 @@ export default function Dashboard() {
           <h3 className="text-lg font-bold mb-6">Budget Progress</h3>
           <div className="space-y-6">
             {budgets.slice(0, 4).map((budget) => {
-              const percent = (budget.spent / budget.limit) * 100;
+              const spent = Number(budget.spent || 0);
+              const limit = Number(budget.limit || 1);
+              const percent = (spent / limit) * 100;
               return (
                 <div key={budget.category}>
                   <div className="flex justify-between text-sm mb-2">
                     <span className="font-medium text-slate-700">{budget.category}</span>
-                    <span className="font-bold">{currency}{budget.spent.toLocaleString()} / {currency}{budget.limit.toLocaleString()}</span>
+                    <span className="font-bold">{currency}{spent.toLocaleString()} / {currency}{limit.toLocaleString()}</span>
                   </div>
                   <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                     <div 
@@ -365,28 +484,30 @@ export default function Dashboard() {
         <div className="glass-card p-6">
           <h3 className="text-lg font-bold mb-6">Expense Distribution</h3>
           <div className="flex flex-col md:flex-row items-center justify-center gap-8">
-            <div className="h-[250px] w-full md:w-1/2">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={stats.categoryData}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={60}
-                    outerRadius={80}
-                    paddingAngle={5}
-                    dataKey="value"
-                  >
-                    {stats.categoryData.map((_, index) => (
-                      <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip 
-                    contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
-                    formatter={(value: number) => `${currency}${value.toLocaleString()}`}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
+            <div className="h-[250px] w-full md:w-1/2 min-w-0">
+              {isMounted && (
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
+                  <PieChart>
+                    <Pie
+                      data={stats.categoryData}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={60}
+                      outerRadius={80}
+                      paddingAngle={5}
+                      dataKey="value"
+                    >
+                      {stats.categoryData.map((_, index) => (
+                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip 
+                      contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
+                      formatter={(value: number) => `${currency}${value.toLocaleString()}`}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              )}
             </div>
             <div className="w-full md:w-1/2 space-y-3">
               {stats.categoryData.slice(0, 5).map((item, index) => (
@@ -406,22 +527,24 @@ export default function Dashboard() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="glass-card p-6">
           <h3 className="text-lg font-bold mb-6">Savings Efficiency ({timeframe === '7d' ? 'Weekly' : timeframe === '30d' ? 'Monthly' : 'Annual'})</h3>
-          <div className="h-[250px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={activeChartData}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 10}} />
-                <YAxis yAxisId="left" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 10}} />
-                <YAxis yAxisId="right" orientation="right" axisLine={false} tickLine={false} tick={{fill: '#4F46E5', fontSize: 10}} domain={[0, 100]} unit="%" />
-                <Tooltip 
-                  cursor={{fill: '#F1F5F9'}}
-                  contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
-                />
-                <Bar yAxisId="left" dataKey="income" fill="#4F46E5" radius={[4, 4, 0, 0]} barSize={20} />
-                <Bar yAxisId="left" dataKey="expense" fill="#F43F5E" radius={[4, 4, 0, 0]} barSize={20} />
-                <Line yAxisId="right" type="monotone" dataKey="efficiency" stroke="#10B981" strokeWidth={3} dot={{ r: 4, fill: '#10B981' }} activeDot={{ r: 6 }} />
-              </ComposedChart>
-            </ResponsiveContainer>
+          <div className="h-[250px] w-full min-w-0">
+            {isMounted && (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
+                <ComposedChart data={activeChartData}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 10}} />
+                  <YAxis yAxisId="left" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 10}} />
+                  <YAxis yAxisId="right" orientation="right" axisLine={false} tickLine={false} tick={{fill: '#4F46E5', fontSize: 10}} domain={[0, 100]} unit="%" />
+                  <Tooltip 
+                    cursor={{fill: '#F1F5F9'}}
+                    contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
+                  />
+                  <Bar yAxisId="left" dataKey="income" fill="#4F46E5" radius={[4, 4, 0, 0]} barSize={20} />
+                  <Bar yAxisId="left" dataKey="expense" fill="#F43F5E" radius={[4, 4, 0, 0]} barSize={20} />
+                  <Line yAxisId="right" type="monotone" dataKey="efficiency" stroke="#10B981" strokeWidth={3} dot={{ r: 4, fill: '#10B981' }} activeDot={{ r: 6 }} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            )}
           </div>
           <div className="mt-4 flex items-center justify-center gap-6">
             <div className="flex items-center gap-2">
@@ -443,44 +566,49 @@ export default function Dashboard() {
           <div className="p-6 border-b border-slate-100 flex items-center justify-between font-bold">
             <div>
               <h3>Recent Account Activity</h3>
-              {selectedDate && (
+              {selectedDate ? (
                 <p className="text-[10px] font-black text-indigo-600 uppercase tracking-widest mt-0.5">
                   Filtered: {selectedDate.toLocaleDateString()}
                 </p>
+              ) : (
+                <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mt-0.5">
+                  Latest Account Activity
+                </p>
               )}
             </div>
-            <button onClick={() => navigate('/transactions')} className="text-indigo-600 text-sm hover:underline">View All</button>
+            <button onClick={() => navigate('/transactions')} className="text-indigo-600 text-sm hover:underline cursor-pointer">View All</button>
           </div>
           <div className="divide-y divide-slate-100">
-            {(selectedDate 
-              ? transactions.filter(tx => new Date(tx.date).toDateString() === selectedDate.toDateString())
-              : stats.monthlyTransactions
-            )
-              .slice(0, 5)
-              .map((tx) => (
-              <div key={tx.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
-                <div className="flex items-center gap-4">
-                  <div className={cn(
-                    "w-10 h-10 rounded-xl flex items-center justify-center",
-                    tx.type === 'income' ? "bg-emerald-50 text-emerald-600" : "bg-slate-100 text-slate-600"
-                  )}>
-                    {tx.type === 'income' ? <ArrowUpRight size={18} /> : <CreditCard size={18} />}
-                  </div>
-                  <div>
-                    <p className="font-bold text-slate-900">{tx.title}</p>
-                    <p className="text-xs text-slate-500">{tx.category} • {new Date(tx.date).toLocaleDateString()}</p>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <p className={cn(
-                    "font-bold",
-                    tx.type === 'income' ? "text-emerald-600" : "text-slate-900"
-                  )}>
-                    {tx.type === 'income' ? '+' : '-'}{currency}{tx.amount.toLocaleString()}
-                  </p>
-                </div>
+            {recentAccountActivity.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400 font-medium">
+                No transactions recorded for this period.
               </div>
-            ))}
+            ) : (
+              recentAccountActivity.map((tx) => (
+                <div key={tx.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
+                  <div className="flex items-center gap-4">
+                    <div className={cn(
+                      "w-10 h-10 rounded-xl flex items-center justify-center",
+                      tx.type === 'income' ? "bg-emerald-50 text-emerald-600" : "bg-slate-100 text-slate-600"
+                    )}>
+                      {tx.type === 'income' ? <ArrowUpRight size={18} /> : <CreditCard size={18} />}
+                    </div>
+                    <div>
+                      <p className="font-bold text-slate-900">{tx.title}</p>
+                      <p className="text-xs text-slate-500">{tx.category} • {new Date(tx.date).toLocaleDateString()}</p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <p className={cn(
+                      "font-bold",
+                      tx.type === 'income' ? "text-emerald-600" : "text-slate-900"
+                    )}>
+                      {tx.type === 'income' ? '+' : '-'}{currency}{Number(tx.amount || 0).toLocaleString()}
+                    </p>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </div>
@@ -489,18 +617,20 @@ export default function Dashboard() {
         <h3 className="text-lg font-bold mb-6">Financial Milestones</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {goals.map((goal) => {
-            const percent = (goal.current / goal.target) * 100;
+            const current = Number(goal.current || 0);
+            const target = Number(goal.target || 1);
+            const percent = Math.min(100, (current / target) * 100);
             return (
               <div key={goal.id} className="p-4 bg-slate-50 rounded-2xl border border-slate-100 hover:border-indigo-500/30 transition-all group">
                 <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center text-xl shadow-sm mb-4 group-hover:scale-110 transition-transform">
                   {goal.title.toLowerCase().includes('laptop') ? '💻' : '✈️'}
                 </div>
                 <h4 className="font-bold text-slate-900">{goal.title}</h4>
-                <p className="text-xs text-slate-500 mb-4">{currency}{goal.current.toLocaleString()} of {currency}{goal.target.toLocaleString()}</p>
+                <p className="text-xs text-slate-500 mb-4">{currency}{current.toLocaleString()} of {currency}{target.toLocaleString()}</p>
                 <div className="h-2 bg-white rounded-full overflow-hidden mb-2">
                   <div 
                     className="h-full bg-indigo-600 rounded-full" 
-                    style={{ width: `${percent}%` }}
+                    style={{ width: `${Math.min(percent, 100)}%` }}
                   />
                 </div>
                 <p className="text-[10px] font-bold text-indigo-600 uppercase tracking-wider">{Math.round(percent)}% Status</p>

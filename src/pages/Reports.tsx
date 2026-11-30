@@ -1,5 +1,5 @@
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
   PieChart, Pie, Cell, LineChart, Line, AreaChart, Area
@@ -10,6 +10,12 @@ import { useData } from '../DataContext';
 export default function Reports() {
   const { transactions, loading, user } = useData();
   const currency = user?.currency || '₹';
+  const [isMounted, setIsMounted] = useState(false);
+
+  useEffect(() => {
+    setIsMounted(true);
+  }, []);
+
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
     const prevMonthDate = new Date();
     prevMonthDate.setMonth(prevMonthDate.getMonth() - 1);
@@ -20,17 +26,19 @@ export default function Reports() {
     const months: Record<string, { month: string; income: number; expense: number; rawDate: Date }> = {};
     
     transactions.forEach(tx => {
-      const date = new Date(tx.date);
-      const monthYear = date.toLocaleString('default', { month: 'short', year: 'numeric' });
+      const date = new Date(tx.date || Date.now());
+      const validDate = isNaN(date.getTime()) ? new Date() : date;
+      const monthYear = validDate.toLocaleString('default', { month: 'short', year: 'numeric' });
       
       if (!months[monthYear]) {
-        months[monthYear] = { month: monthYear, income: 0, expense: 0, rawDate: new Date(date.getFullYear(), date.getMonth(), 1) };
+        months[monthYear] = { month: monthYear, income: 0, expense: 0, rawDate: new Date(validDate.getFullYear(), validDate.getMonth(), 1) };
       }
       
+      const amt = Number(tx.amount || 0);
       if (tx.type === 'income') {
-        months[monthYear].income += tx.amount;
+        months[monthYear].income += amt;
       } else {
-        months[monthYear].expense += tx.amount;
+        months[monthYear].expense += amt;
       }
     });
 
@@ -79,12 +87,14 @@ export default function Reports() {
     const categories: Record<string, number> = {};
     const filteredTxs = transactions.filter(tx => {
       if (selectedMonth === 'all') return true;
-      const txMonth = new Date(tx.date).toLocaleString('default', { month: 'short', year: 'numeric' });
+      const d = new Date(tx.date || Date.now());
+      const txMonth = isNaN(d.getTime()) ? '' : d.toLocaleString('default', { month: 'short', year: 'numeric' });
       return txMonth === selectedMonth;
     });
 
     filteredTxs.filter(tx => tx.type === 'expense').forEach(tx => {
-      categories[tx.category] = (categories[tx.category] || 0) + tx.amount;
+      const cat = tx.category || 'Other';
+      categories[cat] = (categories[cat] || 0) + Number(tx.amount || 0);
     });
     return Object.entries(categories).map(([name, value]) => ({ name, value }));
   }, [transactions, selectedMonth]);
@@ -236,97 +246,105 @@ export default function Reports() {
               <span>{selectedMonth === 'all' ? 'All Time' : selectedMonth}</span>
             </div>
           </div>
-          <div className="h-[300px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={filteredData}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
-                <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
-                <Tooltip 
-                  cursor={{fill: '#F1F5F9'}}
-                  contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
-                />
-                <Legend iconType="circle" wrapperStyle={{ paddingTop: '20px' }} />
-                <Bar dataKey="income" name="Income" fill="#10B981" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="expense" name="Expense" fill="#F43F5E" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <div className="h-[300px] w-full min-w-0">
+            {isMounted && (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
+                <BarChart data={filteredData}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
+                  <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
+                  <Tooltip 
+                    cursor={{fill: '#F1F5F9'}}
+                    contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
+                  />
+                  <Legend iconType="circle" wrapperStyle={{ paddingTop: '20px' }} />
+                  <Bar dataKey="income" name="Income" fill="#10B981" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="expense" name="Expense" fill="#F43F5E" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 
         <div className="glass-card p-6">
           <h3 className="text-lg font-bold text-slate-900 mb-6">Savings Rate Trend (%)</h3>
-          <div className="h-[300px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={trendData}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
-                <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
-                <Tooltip 
-                  contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
-                />
-                <Line 
-                  type="monotone" 
-                  dataKey="rate" 
-                  name="Savings Rate" 
-                  stroke="#4F46E5" 
-                  strokeWidth={3} 
-                  dot={{ fill: '#4F46E5', strokeWidth: 2, r: 4 }} 
-                  activeDot={{ r: 6, strokeWidth: 0 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+          <div className="h-[300px] w-full min-w-0">
+            {isMounted && (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
+                <LineChart data={trendData}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
+                  <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
+                  <Tooltip 
+                    contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
+                  />
+                  <Line 
+                    type="monotone" 
+                    dataKey="rate" 
+                    name="Savings Rate" 
+                    stroke="#4F46E5" 
+                    strokeWidth={3} 
+                    dot={{ fill: '#4F46E5', strokeWidth: 2, r: 4 }} 
+                    activeDot={{ r: 6, strokeWidth: 0 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 
         <div className="glass-card p-6">
           <h3 className="text-lg font-bold text-slate-900 mb-6">Expense Distribution</h3>
-          <div className="h-[300px] flex items-center justify-center">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={categoryData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={60}
-                  outerRadius={80}
-                  paddingAngle={5}
-                  dataKey="value"
-                >
-                  {categoryData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip 
-                  contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
-                />
-                <Legend />
-              </PieChart>
-            </ResponsiveContainer>
+          <div className="h-[300px] w-full min-w-0 flex items-center justify-center">
+            {isMounted && (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
+                <PieChart>
+                  <Pie
+                    data={categoryData}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={60}
+                    outerRadius={80}
+                    paddingAngle={5}
+                    dataKey="value"
+                  >
+                    {categoryData.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip 
+                    contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
+                  />
+                  <Legend />
+                </PieChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 
         <div className="glass-card p-6">
           <h3 className="text-lg font-bold text-slate-900 mb-6">Cumulative Balance Growth</h3>
-          <div className="h-[300px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={trendData}>
-                <defs>
-                  <linearGradient id="colorBalance" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10B981" stopOpacity={0.3}/>
-                    <stop offset="95%" stopColor="#10B981" stopOpacity={0}/>
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
-                <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
-                <Tooltip 
-                  contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
-                  formatter={(value: number) => `${currency}${value.toLocaleString()}`}
-                />
-                <Area type="monotone" dataKey="balance" name="Total Balance" stroke="#10B981" fillOpacity={1} fill="url(#colorBalance)" strokeWidth={3} />
-              </AreaChart>
-            </ResponsiveContainer>
+          <div className="h-[300px] w-full min-w-0">
+            {isMounted && (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
+                <AreaChart data={trendData}>
+                  <defs>
+                    <linearGradient id="colorBalance" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#10B981" stopOpacity={0.3}/>
+                      <stop offset="95%" stopColor="#10B981" stopOpacity={0}/>
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
+                  <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
+                  <Tooltip 
+                    contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
+                    formatter={(value: number) => `${currency}${value.toLocaleString()}`}
+                  />
+                  <Area type="monotone" dataKey="balance" name="Total Balance" stroke="#10B981" fillOpacity={1} fill="url(#colorBalance)" strokeWidth={3} />
+                </AreaChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
       </div>

@@ -23,21 +23,6 @@ export default function Settings() {
     profileImage: user?.profileImage || ''
   });
 
-  useEffect(() => {
-    if (user) {
-      setProfile({
-        fullName: user.name || 'User',
-        email: user.email || '',
-        profileImage: user.profileImage || ''
-      });
-      setFinancial(prev => ({
-        ...prev,
-        currency: user.currency || '₹',
-        monthly_income: user.monthlyIncome || 50000
-      }));
-    }
-  }, [user]);
-
   const [preferences, setPreferences] = useState({
     theme: darkMode ? 'dark' : 'light',
     language: 'en',
@@ -54,6 +39,29 @@ export default function Settings() {
   const [initialProfile, setInitialProfile] = useState(profile);
   const [initialPreferences, setInitialPreferences] = useState(preferences);
   const [initialFinancial, setInitialFinancial] = useState(financial);
+
+  // Sync profile and financial state when user context updates
+  useEffect(() => {
+    if (user) {
+      const nextProfile = {
+        fullName: user.name || 'User',
+        email: user.email || '',
+        profileImage: user.profileImage || ''
+      };
+      setProfile(nextProfile);
+      setInitialProfile(nextProfile);
+
+      setFinancial(prev => {
+        const nextFinancial = {
+          ...prev,
+          currency: user.currency || '₹',
+          monthly_income: user.monthlyIncome || 50000
+        };
+        setInitialFinancial(nextFinancial);
+        return nextFinancial;
+      });
+    }
+  }, [user]);
 
   // Sync preference theme toggle with global dark mode
   useEffect(() => {
@@ -352,7 +360,13 @@ export default function Settings() {
                     <p className="text-xs text-slate-500">Sign out from all active devices and sessions.</p>
                   </div>
                 </div>
-                <button onClick={() => showToast('Logged out of all devices')} className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold hover:bg-slate-800 transition-colors whitespace-nowrap">
+                <button
+                  onClick={async () => {
+                    await logout();
+                    navigate('/login');
+                  }}
+                  className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold hover:bg-slate-800 transition-colors whitespace-nowrap"
+                >
                   Logout All Devices
                 </button>
               </div>

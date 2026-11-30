@@ -43,8 +43,8 @@ export const Calendar = ({ onDateSelect, highlightDates = [], reminderDates = []
   for (let d = 1; d <= totalDays; d++) {
     const date = new Date(year, month, d);
     const isToday = new Date().toDateString() === date.toDateString();
-    const isHighlighted = highlightDates.some(h => h.toDateString() === date.toDateString());
-    const isReminder = reminderDates.some(h => h.toDateString() === date.toDateString());
+    const isHighlighted = highlightDates.some(h => h instanceof Date && !isNaN(h.getTime()) && h.toDateString() === date.toDateString());
+    const isReminder = reminderDates.some(h => h instanceof Date && !isNaN(h.getTime()) && h.toDateString() === date.toDateString());
 
     days.push(
       <button

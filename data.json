@@ -47,9 +47,89 @@
       "password": "$2b$10$tvNrtC0v2Om6Q47pb/BnWusEI2zQPbKNk3WaiE.7prNKnUqfhJv7O",
       "monthlyIncome": 50000,
       "currency": "$"
+    },
+    {
+      "id": "1796050765925",
+      "name": "Test User",
+      "email": "test_1796050764845@example.com",
+      "phone": "9566464471",
+      "password": "$2b$10$Rlc2mLVaHYh.5ynic9UHN.6EyezTmSreSNV2K67NG9pxKqYvBjUCy",
+      "monthlyIncome": 50000,
+      "currency": "₹"
+    },
+    {
+      "id": "1796050936715",
+      "name": "kumareswari",
+      "email": "kumareswariwari@gmail.com",
+      "phone": "9566464471",
+      "password": "$2b$10$7XOcIcrUwLwQHv.7a1Zb2.mJV3euoSJhPHenagEZFjXJtzDJ3nnWO",
+      "monthlyIncome": 50000,
+      "currency": "₹"
+    },
+    {
+      "id": "1796051479808",
+      "name": "vishnu prasath",
+      "email": "vishnu1@gmail.com",
+      "phone": "9566464471",
+      "password": "$2b$10$4mEL8zUBicN8agJHcyIwMuSPUP9lMAGkEecPm79pvDKGUIRXUPuaO",
+      "monthlyIncome": 50000,
+      "currency": "₹"
+    },
+    {
+      "id": "1796055264875",
+      "name": "kumareswari",
+      "email": "kumareswariwari1@gmail.com",
+      "phone": "9566464471",
+      "password": "$2b$10$b2ihZngKlsZbG4frdVagDubZDgDUxajM.otBHOyVQ0/T/Zfy/7d5S",
+      "monthlyIncome": 50000,
+      "currency": "₹"
     }
   ],
   "transactions": [
+    {
+      "id": "mx3gvnoxoqr0",
+      "userId": "1796051479808",
+      "user_id": "1796051479808",
+      "amount": 120,
+      "category": "Food",
+      "title": "Groceries UPI",
+      "type": "expense",
+      "date": "2026-11-30",
+      "created_at": "2026-11-30T16:12:56.625Z"
+    },
+    {
+      "id": "mx3f5tdo09is",
+      "userId": "1796051479808",
+      "user_id": "1796051479808",
+      "amount": 15000,
+      "category": "Salary",
+      "title": "Salary",
+      "type": "income",
+      "date": "2026-11-30",
+      "created_at": "2026-11-30T15:24:51.324Z"
+    },
+    {
+      "id": "mx3er6hesx5t",
+      "userId": "1796051479808",
+      "user_id": "1796051479808",
+      "amount": 2000,
+      "category": "Others",
+      "title": "Freelancing",
+      "type": "income",
+      "date": "2026-11-30",
+      "created_at": "2026-11-30T15:13:28.466Z"
+    },
+    {
+      "id": "mx3epktpckxr",
+      "userId": "1796051479808",
+      "user_id": "1796051479808",
+      "amount": 500,
+      "category": "Travel",
+      "title": "Petrol",
+      "type": "expense",
+      "date": "2026-11-29",
+      "created_at": "2026-11-30T15:12:13.741Z"
+    },
     {
       "title": "gas",
       "amount": 900,
@@ -152,6 +232,22 @@
       "category": "Food",
       "limit": 233,
       "spent": 200
+    },
+    {
+      "id": "mx3f6es9",
+      "userId": "1796051479808",
+      "user_id": "1796051479808",
+      "category": "Food",
+      "limit": 4000,
+      "spent": 0
+    },
+    {
+      "id": "mx3gvz11",
+      "userId": "1796051479808",
+      "user_id": "1796051479808",
+      "category": "Travel",
+      "limit": 2000,
+      "spent": 0
     }
   ],
   "goals": [
@@ -172,20 +268,30 @@
       "target": 500000,
       "current": 100000,
       "id": "1777653240808"
-    }
-  ],
-  "insights": [
-    {
-      "id": "1",
-      "type": "warning",
-      "message": "You spent 32% more on food this week.",
-      "category": "Food"
     },
     {
-      "id": "2",
-      "type": "tip",
-      "message": "Weekend spending is 15% higher than average.",
-      "category": "Others"
+      "id": "mx3g4x4p",
+      "userId": "1796051479808",
+      "user_id": "1796051479808",
+      "title": "Vacation (December 2026)",
+      "target": 20000,
+      "current": 0
+    },
+    {
+      "id": "mx3g84oe",
+      "userId": "1796051479808",
+      "user_id": "1796051479808",
+      "title": "New Phone",
+      "target": 30000,
+      "current": 5000
+    },
+    {
+      "id": "mx3gvcvc",
+      "userId": "1796051479808",
+      "user_id": "1796051479808",
+      "title": "Emergency Fund Goal",
+      "target": 100000,
+      "current": 0
     }
   ],
   "reminders": [
@@ -212,6 +318,30 @@
       "dueDate": "2026-05-22",
       "status": "pending",
       "id": "1779341213756"
+    },
+    {
+      "id": "mx3gw7jn",
+      "userId": "1796051479808",
+      "user_id": "1796051479808",
+      "title": "Rent (Monthly)",
+      "amount": 0,
+      "category": "Housing",
+      "dueDate": "2026-12-01",
+      "status": "pending"
+    }
+  ],
+  "insights": [
+    {
+      "id": "1",
+      "type": "warning",
+      "message": "You spent 32% more on food this week.",
+      "category": "Food"
+    },
+    {
+      "id": "2",
+      "type": "tip",
+      "message": "Weekend spending is 15% higher than average.",
+      "category": "Others"
     }
   ]
 }

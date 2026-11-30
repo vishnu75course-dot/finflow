@@ -1,6 +1,7 @@
-import { type ReactNode } from 'react';
+import React, { type ReactNode } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Layout from './components/Layout';
+import ErrorBoundary from './components/ErrorBoundary';
 import Dashboard from './pages/Dashboard';
 import Transactions from './pages/Transactions';
 import Budgets from './pages/Budgets';
@@ -12,15 +13,13 @@ import Register from './pages/Register';
 import Profile from './pages/Profile';
 import Settings from './pages/Settings';
 import Reminders from './pages/Reminders';
+import MLAnalysis from './pages/MLAnalysis';
 
 import { DataProvider, useData } from './DataContext';
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
   const { isAuthenticated, loading } = useData();
 
-  // Show a full-page spinner while auth/data is being loaded.
-  // Returning null previously caused a race condition where the
-  // route would briefly redirect to /login right after login.
   if (loading) {
     return (
       <div style={{ display: 'flex', height: '100vh', alignItems: 'center', justifyContent: 'center', background: '#f8fafc' }}>
@@ -39,28 +38,32 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <DataProvider>
-        <Routes>
-          {/* Auth Routes */}
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
+    <ErrorBoundary>
+      <BrowserRouter>
+        <DataProvider>
+          <Routes>
+            {/* Auth Routes */}
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
+            <Route path="/signup" element={<Register />} />
 
-          {/* Dashboard Routes (Protected) */}
-          <Route path="/" element={<ProtectedRoute><Layout><Dashboard /></Layout></ProtectedRoute>} />
-          <Route path="/transactions" element={<ProtectedRoute><Layout><Transactions /></Layout></ProtectedRoute>} />
-          <Route path="/budgets" element={<ProtectedRoute><Layout><Budgets /></Layout></ProtectedRoute>} />
-          <Route path="/insights" element={<ProtectedRoute><Layout><Insights /></Layout></ProtectedRoute>} />
-          <Route path="/goals" element={<ProtectedRoute><Layout><Goals /></Layout></ProtectedRoute>} />
-          <Route path="/reports" element={<ProtectedRoute><Layout><Reports /></Layout></ProtectedRoute>} />
-          <Route path="/profile" element={<ProtectedRoute><Layout><Profile /></Layout></ProtectedRoute>} />
-          <Route path="/settings" element={<ProtectedRoute><Layout><Settings /></Layout></ProtectedRoute>} />
-          <Route path="/reminders" element={<ProtectedRoute><Layout><Reminders /></Layout></ProtectedRoute>} />
+            {/* Protected Routes */}
+            <Route path="/" element={<ProtectedRoute><Layout><ErrorBoundary><Dashboard /></ErrorBoundary></Layout></ProtectedRoute>} />
+            <Route path="/transactions" element={<ProtectedRoute><Layout><ErrorBoundary><Transactions /></ErrorBoundary></Layout></ProtectedRoute>} />
+            <Route path="/budgets" element={<ProtectedRoute><Layout><ErrorBoundary><Budgets /></ErrorBoundary></Layout></ProtectedRoute>} />
+            <Route path="/insights" element={<ProtectedRoute><Layout><ErrorBoundary><Insights /></ErrorBoundary></Layout></ProtectedRoute>} />
+            <Route path="/goals" element={<ProtectedRoute><Layout><ErrorBoundary><Goals /></ErrorBoundary></Layout></ProtectedRoute>} />
+            <Route path="/reports" element={<ProtectedRoute><Layout><ErrorBoundary><Reports /></ErrorBoundary></Layout></ProtectedRoute>} />
+            <Route path="/profile" element={<ProtectedRoute><Layout><ErrorBoundary><Profile /></ErrorBoundary></Layout></ProtectedRoute>} />
+            <Route path="/settings" element={<ProtectedRoute><Layout><ErrorBoundary><Settings /></ErrorBoundary></Layout></ProtectedRoute>} />
+            <Route path="/reminders" element={<ProtectedRoute><Layout><ErrorBoundary><Reminders /></ErrorBoundary></Layout></ProtectedRoute>} />
+            <Route path="/ml-analysis" element={<ProtectedRoute><Layout><ErrorBoundary><MLAnalysis /></ErrorBoundary></Layout></ProtectedRoute>} />
 
-          {/* Fallback */}
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </DataProvider>
-    </BrowserRouter>
+            {/* Fallback */}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </DataProvider>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }

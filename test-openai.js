@@ -15,7 +15,7 @@ async function test() {
       model: "gpt-4o-mini",
       messages: [
         { role: "user", content: "Say hello in one sentence." }
-      ],
+      ],     
       max_tokens: 50
     });
     

@@ -11,7 +11,7 @@ interface Message {
 }
 
 export default function Insights() {
-  const { insights, user, loading, token, chatMessages, setChatMessages } = useData();
+  const { insights, user, loading, token, chatMessages, setChatMessages, transactions, budgets, goals } = useData();
   const currency = user?.currency || '₹';
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -33,10 +33,15 @@ export default function Insights() {
     setIsLoading(true);
 
     try {
-      const response = await sendChatMessage(userMsg, currentMessages.map(m => ({
-        role: m.role === 'user' ? 'user' : 'ai',
-        text: m.text
-      })), token);
+      const response = await sendChatMessage(
+        userMsg,
+        currentMessages.map(m => ({
+          role: m.role === 'user' ? 'user' : 'ai',
+          text: m.text
+        })),
+        token,
+        { transactions, budgets, goals, user }
+      );
       setChatMessages(prev => [...prev, { role: 'ai', text: response.reply }]);
     } catch (error) {
       console.error(error);

@@ -10,6 +10,7 @@ interface RegisterPayload {
   name: string;
   email: string;
   password: string;
+  phone?: string;
 }
 
 interface ApiResponse {
@@ -87,7 +88,8 @@ export async function getCurrentUser(accessToken: string): Promise<ApiResponse> 
 export async function sendChatMessage(
   message: string,
   history: { role: string; text: string }[],
-  accessToken: string
+  accessToken: string,
+  contextData?: { transactions?: any[]; budgets?: any[]; goals?: any[]; user?: any }
 ): Promise<{ reply: string }> {
   try {
     const res = await fetch(`${API_BASE}/ai/chat`, {
@@ -96,12 +98,15 @@ export async function sendChatMessage(
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${accessToken}`
       },
-      body: JSON.stringify({ message, history }),
+      body: JSON.stringify({ message, history, ...contextData }),
     });
-    return await res.json();
+    const data = await res.json();
+    return {
+      reply: data.reply || data.message || "I've reviewed your request. What financial question can I help you with?"
+    };
   } catch (error) {
     return {
-      reply: "I'm currently offline. The AI service requires the backend server to be running with a valid OPENAI_API_KEY. Please check your server configuration.",
+      reply: "I'm currently having trouble connecting. Please check your server connection and try again.",
     };
   }
 }
@@ -123,3 +128,45 @@ export async function fetchAIInsights(data: {
     return [];
   }
 }
+
+export async function parseWithNLP(
+  text: string,
+  targetType: 'transaction' | 'reminder' | 'goal' | 'budget',
+  accessToken?: string | null
+): Promise<{ status: 'success'; data: any; source: 'ai' | 'deterministic' }> {
+  // If accessToken is provided, attempt backend API
+  if (accessToken) {
+    try {
+      const res = await fetch(`${API_BASE}/ai/nlp-parse`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${accessToken}`
+        },
+        body: JSON.stringify({ text, targetType }),
+      });
+      const json = await res.json();
+      if (json.status === 'success' && json.data) {
+        return { status: 'success', data: json.data, source: 'ai' };
+      }
+    } catch {
+      // Fallback seamlessly to local deterministic parser
+    }
+  }
+
+  // Deterministic local parser
+  if (targetType === 'transaction') {
+    const { parseTransactionNLP } = await import('../utils/nlpParser');
+    return { status: 'success', data: parseTransactionNLP(text), source: 'deterministic' };
+  } else if (targetType === 'reminder') {
+    const { parseReminderNLP } = await import('../utils/nlpParser');
+    return { status: 'success', data: parseReminderNLP(text), source: 'deterministic' };
+  } else if (targetType === 'goal') {
+    const { parseGoalNLP } = await import('../utils/nlpParser');
+    return { status: 'success', data: parseGoalNLP(text), source: 'deterministic' };
+  } else {
+    const { parseBudgetNLP } = await import('../utils/nlpParser');
+    return { status: 'success', data: parseBudgetNLP(text), source: 'deterministic' };
+  }
+}
+

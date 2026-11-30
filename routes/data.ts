@@ -1,10 +1,183 @@
-import { Router, Request, Response } from "express";
+import { Router, Request, Response, NextFunction } from "express";
 import { authMiddleware, AuthenticatedRequest } from "../middleware/auth.js";
 import supabase from "../config/supabaseClient.js";
+import { readLocalStore, writeLocalStore } from "../utils/localAuthStore.js";
 
 const router = Router();
 
 router.use(authMiddleware);
+
+// Local JSON store fallback when authenticated via local JWT (Supabase unreachable)
+router.use((req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  if (!req.user?.isLocal) return next();
+
+  const userId = req.user.id;
+  const store = readLocalStore();
+  const path = req.path;
+  const method = req.method.toUpperCase();
+
+  // Profile
+  if (path === "/profile" && method === "GET") {
+    const u = store.users.find((x) => x.id === userId);
+    return res.json({
+      status: "success",
+      data: {
+        id: userId,
+        name: u?.name || req.user.name || "User",
+        email: u?.email || req.user.email || "",
+        monthlyIncome: u?.monthlyIncome ?? 50000,
+        currency: u?.currency || "₹",
+      },
+    });
+  }
+  if (path === "/profile" && method === "PUT") {
+    const idx = store.users.findIndex((x) => x.id === userId);
+    if (idx !== -1) {
+      const { name, monthlyIncome, monthly_income, currency } = req.body;
+      if (name !== undefined) store.users[idx].name = name;
+      if (monthlyIncome !== undefined || monthly_income !== undefined) {
+        store.users[idx].monthlyIncome = Number(monthlyIncome ?? monthly_income);
+      }
+      if (currency !== undefined) store.users[idx].currency = currency;
+      writeLocalStore(store);
+      return res.json({ status: "success", data: store.users[idx] });
+    }
+    return res.status(404).json({ status: "error", message: "User not found" });
+  }
+
+  // Transactions
+  if (path === "/transactions" && method === "GET") {
+    const items = store.transactions.filter((t) => t.userId === userId || t.user_id === userId);
+    return res.json({ status: "success", data: items });
+  }
+  if (path === "/transactions" && method === "POST") {
+    const { amount, category, title, description, type, date } = req.body;
+    const item = {
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      userId,
+      user_id: userId,
+      amount: Number(amount),
+      category,
+      title: title || description || "Untitled",
+      type,
+      date: date || new Date().toISOString().split("T")[0],
+      created_at: new Date().toISOString(),
+    };
+    store.transactions.unshift(item);
+    writeLocalStore(store);
+    return res.status(201).json({ status: "success", data: item });
+  }
+  if (path.startsWith("/transactions/") && method === "PUT") {
+    const id = path.split("/")[2];
+    const idx = store.transactions.findIndex((t) => t.id === id && (t.userId === userId || t.user_id === userId));
+    if (idx === -1) return res.status(404).json({ status: "error", message: "Not found" });
+    store.transactions[idx] = { ...store.transactions[idx], ...req.body };
+    writeLocalStore(store);
+    return res.json({ status: "success", data: store.transactions[idx] });
+  }
+  if (path.startsWith("/transactions/") && method === "DELETE") {
+    const id = path.split("/")[2];
+    store.transactions = store.transactions.filter((t) => !(t.id === id && (t.userId === userId || t.user_id === userId)));
+    writeLocalStore(store);
+    return res.json({ status: "success", message: "Transaction deleted successfully" });
+  }
+
+  // Budgets
+  if (path === "/budgets" && method === "GET") {
+    const userBudgets = store.budgets.filter((b) => b.userId === userId || b.user_id === userId);
+    const userExpenses = store.transactions.filter((t) => (t.userId === userId || t.user_id === userId) && t.type === "expense");
+    const enriched = userBudgets.map((b) => {
+      const spent = userExpenses
+        .filter((t) => t.category?.toLowerCase() === b.category?.toLowerCase())
+        .reduce((s, t) => s + Number(t.amount || 0), 0);
+      return { ...b, spent };
+    });
+    return res.json({ status: "success", data: enriched });
+  }
+  if (path === "/budgets" && method === "POST") {
+    const { category, limit } = req.body;
+    const idx = store.budgets.findIndex((b) => (b.userId === userId || b.user_id === userId) && b.category === category);
+    let item;
+    if (idx !== -1) {
+      store.budgets[idx].limit = Number(limit);
+      item = store.budgets[idx];
+    } else {
+      item = { id: Date.now().toString(36), userId, user_id: userId, category, limit: Number(limit), spent: 0 };
+      store.budgets.push(item);
+    }
+    writeLocalStore(store);
+    return res.json({ status: "success", data: item });
+  }
+  if (path.startsWith("/budgets/") && method === "DELETE") {
+    const category = decodeURIComponent(path.split("/")[2] || "");
+    store.budgets = store.budgets.filter((b) => !((b.userId === userId || b.user_id === userId) && b.category === category));
+    writeLocalStore(store);
+    return res.json({ status: "success", message: "Budget deleted" });
+  }
+
+  // Goals
+  if (path === "/goals" && method === "GET") {
+    return res.json({ status: "success", data: store.goals.filter((g) => g.userId === userId || g.user_id === userId) });
+  }
+  if (path === "/goals" && method === "POST") {
+    const item = { id: Date.now().toString(36), userId, user_id: userId, ...req.body };
+    store.goals.push(item);
+    writeLocalStore(store);
+    return res.status(201).json({ status: "success", data: item });
+  }
+  if (path.startsWith("/goals/") && method === "PUT") {
+    const id = path.split("/")[2];
+    const idx = store.goals.findIndex((g) => g.id === id && (g.userId === userId || g.user_id === userId));
+    if (idx === -1) return res.status(404).json({ status: "error", message: "Not found" });
+    store.goals[idx] = { ...store.goals[idx], ...req.body };
+    writeLocalStore(store);
+    return res.json({ status: "success", data: store.goals[idx] });
+  }
+  if (path.startsWith("/goals/") && method === "DELETE") {
+    const id = path.split("/")[2];
+    store.goals = store.goals.filter((g) => !(g.id === id && (g.userId === userId || g.user_id === userId)));
+    writeLocalStore(store);
+    return res.json({ status: "success", message: "Goal deleted" });
+  }
+
+  // Reminders
+  if (path === "/reminders" && method === "GET") {
+    return res.json({ status: "success", data: store.reminders.filter((r) => r.userId === userId || r.user_id === userId) });
+  }
+  if (path === "/reminders" && method === "POST") {
+    const item = { id: Date.now().toString(36), userId, user_id: userId, ...req.body };
+    store.reminders.push(item);
+    writeLocalStore(store);
+    return res.status(201).json({ status: "success", data: item });
+  }
+  if (path.startsWith("/reminders/") && method === "PUT") {
+    const id = path.split("/")[2];
+    const idx = store.reminders.findIndex((r) => r.id === id && (r.userId === userId || r.user_id === userId));
+    if (idx === -1) return res.status(404).json({ status: "error", message: "Not found" });
+    store.reminders[idx] = { ...store.reminders[idx], ...req.body };
+    writeLocalStore(store);
+    return res.json({ status: "success", data: store.reminders[idx] });
+  }
+  if (path.startsWith("/reminders/") && method === "DELETE") {
+    const id = path.split("/")[2];
+    store.reminders = store.reminders.filter((r) => !(r.id === id && (r.userId === userId || r.user_id === userId)));
+    writeLocalStore(store);
+    return res.json({ status: "success", message: "Reminder deleted" });
+  }
+
+  // Insights
+  if (path === "/insights" && method === "GET") {
+    return res.json({ status: "success", data: store.insights.filter((i) => i.userId === userId || i.user_id === userId) });
+  }
+  if (path === "/insights" && method === "POST") {
+    const item = { id: Date.now().toString(36), userId, user_id: userId, ...req.body };
+    store.insights.push(item);
+    writeLocalStore(store);
+    return res.status(201).json({ status: "success", data: item });
+  }
+
+  return next();
+});
 
 // ==========================================
 // TRANSACTIONS ROUTES
