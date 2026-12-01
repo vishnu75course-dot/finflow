@@ -83,6 +83,24 @@
       "password": "$2b$10$b2ihZngKlsZbG4frdVagDubZDgDUxajM.otBHOyVQ0/T/Zfy/7d5S",
       "monthlyIncome": 50000,
       "currency": "₹"
+    },
+    {
+      "id": "1796058665481",
+      "name": "DB Test User",
+      "email": "db_test_1796058665087@example.com",
+      "phone": "",
+      "password": "$2b$10$Jgkyf0ts7XMhLliIOJ4umuRsHj6UAhBU5uR8H0VZ0qA2miQmn.ONu",
+      "monthlyIncome": 50000,
+      "currency": "₹"
+    },
+    {
+      "id": "1796058690509",
+      "name": "DB Test User",
+      "email": "db_test_1796058690135@example.com",
+      "phone": "",
+      "password": "$2b$10$KD/ZECaHClE4bPinyllCNe/Rvyoy2NL9pEb96LGzFUm7RiLexxN3W",
+      "monthlyIncome": 50000,
+      "currency": "₹"
     }
   ],
   "transactions": [

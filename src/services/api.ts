@@ -19,13 +19,33 @@ interface ApiResponse {
   data?: any;
 }
 
+async function parseJsonResponse(res: Response): Promise<ApiResponse> {
+  const text = await res.text();
+  if (!text) {
+    return {
+      status: 'error',
+      message: `Server returned an empty response (HTTP ${res.status}).`,
+    };
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {
+      status: 'error',
+      message: res.ok
+        ? 'Invalid response from server.'
+        : `Authentication server error (HTTP ${res.status}). Please try again.`,
+    };
+  }
+}
+
 export async function login(payload: LoginPayload): Promise<ApiResponse> {
   const res = await fetch(`${API_BASE}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  return await res.json();
+  return await parseJsonResponse(res);
 }
 
 export async function register(payload: RegisterPayload): Promise<ApiResponse> {
@@ -34,7 +54,7 @@ export async function register(payload: RegisterPayload): Promise<ApiResponse> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  return await res.json();
+  return await parseJsonResponse(res);
 }
 
 export async function logout(accessToken: string): Promise<ApiResponse> {

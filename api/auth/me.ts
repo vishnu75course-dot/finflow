@@ -1,6 +1,11 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getAuthClient } from '../lib/supabase';
-import { cors } from '../lib/auth';
+import { getAuthClient } from '../lib/supabase.js';
+import { cors } from '../lib/auth.js';
+import {
+  verifyLocalToken,
+  readLocalStore,
+  formatLocalUserResponse,
+} from '../../utils/localAuthStore.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   cors(res);
@@ -17,6 +22,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const token = authHeader.replace('Bearer ', '');
+    const decoded = verifyLocalToken(token);
+    if (decoded) {
+      const store = readLocalStore();
+      const localUser = store.users.find((u) => u.id === decoded.id);
+      if (localUser) {
+        return res.json({ status: 'success', data: { user: formatLocalUserResponse(localUser) } });
+      }
+    }
+
     const { data: { user }, error } = await getAuthClient().auth.getUser(token);
 
     if (error || !user) {

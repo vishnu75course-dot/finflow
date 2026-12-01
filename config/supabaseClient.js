@@ -1,7 +1,8 @@
 import 'dotenv/config'
 import { createClient } from '@supabase/supabase-js'
 
-const supabaseUrl = process.env.SUPABASE_URL;
+const rawUrl = process.env.SUPABASE_URL;
+const supabaseUrl = rawUrl ? rawUrl.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '') : rawUrl;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 let rawSupabase = null;
@@ -31,7 +32,8 @@ const supabase = new Proxy(/** @type {any} */({}), {
 
 // Factory for standard client auth methods using anon key
 export const getAuthClient = () => {
-  const url = process.env.SUPABASE_URL;
+  const raw = process.env.SUPABASE_URL;
+  const url = raw ? raw.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '') : raw;
   const anonKey = process.env.SUPABASE_ANON_KEY;
   if (!url || !anonKey) {
     throw new Error("Supabase URL or Anon Key is missing from environment variables.");
