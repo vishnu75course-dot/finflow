@@ -5,6 +5,8 @@ import OpenAI from "openai";
 import authRoutes from "../routes/auth.js";
 import dataRoutes from "../routes/data.js";
 import supabase from "../config/supabaseClient.js";
+import { authMiddleware, AuthenticatedRequest } from "../middleware/auth.js";
+import { handleFinFlowChat } from "../utils/finflowChatbotService.js";
 
 const app = express();
 app.use(cors());
@@ -179,118 +181,22 @@ function generateSmartFinancialInsights(
   return insights;
 }
 
-// AI chat endpoint
-app.post("/api/ai/chat", async (req, res) => {
+// AI chat endpoint (Authenticated + Gemini + Verified Backend Calculations)
+app.post("/api/ai/chat", authMiddleware, async (req: AuthenticatedRequest, res) => {
   try {
-    const { message, history, transactions: clientTx, budgets: clientBg, goals: clientGoals, user: clientUser } = req.body;
-    const authHeader = req.headers.authorization;
-    
-    let user: any = clientUser || null;
-
-    if (authHeader?.startsWith('Bearer ')) {
-      const token = authHeader.replace('Bearer ', '');
-      if (token.startsWith('mock-jwt-') || token === 'demo-token') {
-        user = clientUser || {
-          id: 'mock-user',
-          user_metadata: { name: clientUser?.name || 'FinFlow User', monthly_income: 50000, currency: '₹' }
-        };
-      } else {
-        try {
-          const { data, error: authError } = await supabase.auth.getUser(token);
-          if (!authError && data?.user) user = data.user;
-        } catch {
-          // ignore
-        }
-      }
-    }
-
-    if (!user) {
-      user = clientUser || { id: 'user-default', user_metadata: { name: 'User', monthly_income: 50000, currency: '₹' } };
-    }
-
-    let transactions: any[] = Array.isArray(clientTx) && clientTx.length > 0 ? clientTx : [];
-    let budgets: any[] = Array.isArray(clientBg) && clientBg.length > 0 ? clientBg : [];
-    let goals: any[] = Array.isArray(clientGoals) && clientGoals.length > 0 ? clientGoals : [];
-
-    if (user.id && user.id !== 'mock-user' && user.id !== 'user-default') {
-      try {
-        const [txRes, bgRes, goalsRes] = await Promise.all([
-          supabase.from('transactions').select('*').eq('user_id', user.id).order('created_at', { ascending: false }).limit(50),
-          supabase.from('budgets').select('*').eq('user_id', user.id),
-          supabase.from('goals').select('*').eq('user_id', user.id)
-        ]);
-        if (txRes.data && txRes.data.length > 0) transactions = txRes.data;
-        if (bgRes.data && bgRes.data.length > 0) budgets = bgRes.data;
-        if (goalsRes.data && goalsRes.data.length > 0) goals = goalsRes.data;
-      } catch {
-        // ignore
-      }
-    }
-
-    const expensesByCategory = transactions
-      .filter(t => t.type === 'expense')
-      .reduce((acc: Record<string, number>, t: any) => {
-        acc[t.category] = (acc[t.category] || 0) + Number(t.amount || 0);
-        return acc;
-      }, {} as Record<string, number>);
-
-    const totalExpenses = Object.values(expensesByCategory).reduce((a: number, b: number) => a + b, 0);
-    const topCategory = (Object.entries(expensesByCategory) as [string, number][]).sort((a, b) => b[1] - a[1])[0];
-    const currency = user?.user_metadata?.currency || user?.currency || '₹';
-
-    const summary = `
-User: ${user.user_metadata?.name || user.email}
-Monthly Income: ${user.user_metadata?.monthly_income || 0} ${currency}
-Total Expenses (recent): ${totalExpenses}
-Top Spending Category: ${topCategory?.[0]} (${topCategory?.[1]})
-All Categories: ${JSON.stringify(expensesByCategory)}
-Budgets: ${JSON.stringify(budgets)}
-Goals: ${JSON.stringify(goals)}
-Recent Transactions: ${JSON.stringify(transactions.slice(0, 10))}
-    `.trim();
-
-    const systemPrompt = `You are FinFlow Oracle, a professional AI financial advisor. 
-    You have access to the user's financial data. Answer concisely and professionally.
-    Use currency symbols (${currency}) and reference specific numbers from their data.
-    
-    User Financial Data:
-    ${summary}`;
-
-    const messages = [
-      ...(Array.isArray(history) ? history.map((m: any) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.text })) : []),
-      { role: "user", content: message }
-    ];
-
-    let reply = "";
-    if (process.env.OPENAI_API_KEY) {
-      try {
-        const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-        const completion = await openai.chat.completions.create({
-          model: "gpt-4o-mini",
-          messages: [
-            { role: "system", content: systemPrompt },
-            ...messages.map((m: any) => ({
-              role: m.role === "assistant" ? "assistant" : "user",
-              content: String(m.content || m.text || "")
-            }))
-          ] as any,
-          max_tokens: 600,
-          temperature: 0.7
-        });
-        reply = completion.choices[0]?.message?.content || "";
-      } catch (e) {
-        reply = generateSmartFinancialResponse(message, user, transactions, budgets, goals);
-      }
-    }
-
-    if (!reply || !reply.trim()) {
-      reply = generateSmartFinancialResponse(message, user, transactions, budgets, goals);
-    }
-
-    res.json({ status: "success", reply });
+    const { message, history } = req.body || {};
+    const result = await handleFinFlowChat({
+      verifiedUser: req.user,
+      message,
+      history,
+    });
+    res.status(result.statusCode).json(result.body);
   } catch (error: any) {
-    console.error('Chat error:', error);
-    res.json({ status: "success", reply: generateSmartFinancialResponse(req.body?.message || "", req.body?.user, req.body?.transactions || [], req.body?.budgets || [], req.body?.goals || []) });
+    console.error("Chat error:", error?.message || "Unexpected error");
+    res.status(500).json({
+      status: "error",
+      message: "Failed to process your financial question. Please try again.",
+    });
   }
 });
 

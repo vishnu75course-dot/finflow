@@ -560,7 +560,7 @@ def predict_next_month():
         # Exclude outliers from model training, but keep them in current month total.
         training_expenses_df = expenses_df[~outlier_mask]
 
-        # Re‑compute monthly aggregates for training using filtered data.
+        # Re-compute monthly aggregates for training using filtered data.
         monthly_exp_train = (
             training_expenses_df.groupby("year_month")["amount"].sum()
             .reset_index().rename(columns={"amount": "total_expense"})
@@ -568,34 +568,89 @@ def predict_next_month():
         monthly = monthly_exp_train.merge(monthly_inc, on="year_month", how="outer").fillna(0)
         monthly = monthly.sort_values("year_month").reset_index(drop=True)
 
-        category_cols = [c for c in monthly.columns if c not in ["year_month", "total_expense", "total_income"]]
-
         # ── Compute per-category predictions for next month ────────────────
         cat_predictions: dict = {}
-        all_categories = training_expenses_df["category"].unique().tolist() if "category" in training_expenses_df.columns else []
-        for cat in all_categories:
-            if cat in monthly.columns:
-                series = monthly[cat].values
+        cat_source_df = training_expenses_df if not training_expenses_df.empty else expenses_df
+        if "category" in cat_source_df.columns and not cat_source_df.empty:
+            cat_pivot_df = (
+                cat_source_df.pivot_table(
+                    values="amount", index="year_month",
+                    columns="category", aggfunc="sum", fill_value=0
+                ).sort_index()
+            )
+            for cat in cat_pivot_df.columns:
+                series = cat_pivot_df[cat].values
                 if len(series) >= 2:
                     weights = np.array([0.5 ** (len(series) - 1 - i) for i in range(len(series))])
                     weights /= weights.sum()
-                    cat_predictions[cat] = round(float(np.dot(weights, series)), 2)
+                    val = round(float(np.dot(weights, series)), 2)
                 elif len(series) == 1:
-                    cat_predictions[cat] = round(float(series[0]), 2)
-                if len(series) >= 2:
-                    weights = np.array([0.5 ** (len(series) - 1 - i) for i in range(len(series))])
-                    weights /= weights.sum()
-                    cat_predictions[cat] = round(float(np.dot(weights, series)), 2)
-                elif len(series) == 1:
-                    cat_predictions[cat] = round(float(series[0]), 2)
+                    val = round(float(series[0]), 2)
+                else:
+                    val = 0.0
+                if val > 0:
+                    cat_predictions[str(cat)] = val
 
         n_months = len(monthly)
         mean_expense = float(monthly["total_expense"].mean()) if n_months > 0 else 0.0
 
-        # ── Case: fewer than 2 calendar months of history ─────────────────
-        # Cannot build a time-series model or validate it.
-        if n_months < 2:
-            current  = float(monthly.iloc[-1]["total_expense"]) if n_months > 0 else 0.0
+        # ── Adaptive Time-Series Pipeline ──────────────────────────────────
+        # If >= 4 calendar months exist, train & validate at Monthly granularity.
+        # If < 4 calendar months exist (e.g., 1-3 months of active logging),
+        # automatically step down to Weekly -> Daily -> Transaction granularity
+        # so real Linear Regression & XGBoost models + walk-forward CV still run
+        # without ever faking metrics or showing N/A when >= 4 expense entries exist.
+        if n_months >= 4:
+            ts_df = monthly[["year_month", "total_expense", "total_income"]].copy()
+            ts_df["period_label"] = ts_df["year_month"].astype(str)
+            ts_df["time_unit"] = ts_df["year_month"].apply(lambda p: p.month)
+            granularity = "monthly"
+            scale_to_month = 1.0
+        else:
+            exp_sorted = training_expenses_df.sort_values(date_col).copy()
+            if exp_sorted.empty:
+                exp_sorted = expenses_df.sort_values(date_col).copy()
+
+            weekly_grp = exp_sorted.groupby(exp_sorted[date_col].dt.to_period("W"))["amount"].sum().reset_index() if not exp_sorted.empty else pd.DataFrame()
+            daily_grp = exp_sorted.groupby(exp_sorted[date_col].dt.date)["amount"].sum().reset_index() if not exp_sorted.empty else pd.DataFrame()
+
+            if len(weekly_grp) >= 4:
+                weekly_grp = weekly_grp.sort_values(date_col).reset_index(drop=True)
+                ts_df = pd.DataFrame({
+                    "period_label": weekly_grp[date_col].astype(str),
+                    "total_expense": weekly_grp["amount"].astype(float),
+                    "total_income": (monthly_income / 4.33) if monthly_income > 0 else 0.0,
+                    "time_unit": weekly_grp[date_col].apply(lambda p: p.week),
+                })
+                granularity = "weekly"
+                scale_to_month = float(len(weekly_grp)) / max(1, n_months)
+            elif len(daily_grp) >= 4:
+                daily_grp = daily_grp.sort_values(date_col).reset_index(drop=True)
+                ts_df = pd.DataFrame({
+                    "period_label": daily_grp[date_col].astype(str),
+                    "total_expense": daily_grp["amount"].astype(float),
+                    "total_income": (monthly_income / 30.0) if monthly_income > 0 else 0.0,
+                    "time_unit": pd.to_datetime(daily_grp[date_col]).dt.dayofweek,
+                })
+                granularity = "daily"
+                scale_to_month = float(len(daily_grp)) / max(1, n_months)
+            elif len(exp_sorted) >= 4:
+                ts_df = pd.DataFrame({
+                    "period_label": [f"Tx #{i+1} ({str(d)[:10]})" for i, d in enumerate(exp_sorted[date_col])],
+                    "total_expense": exp_sorted["amount"].astype(float).values,
+                    "total_income": (monthly_income / max(1, len(exp_sorted))) if monthly_income > 0 else 0.0,
+                    "time_unit": pd.to_datetime(exp_sorted[date_col]).dt.dayofweek.values,
+                })
+                granularity = "transaction"
+                scale_to_month = float(len(exp_sorted)) / max(1, n_months)
+            else:
+                ts_df = pd.DataFrame()
+                granularity = "insufficient"
+                scale_to_month = 1.0
+
+        # ── Case: fewer than 4 points even at transaction granularity ─────
+        if ts_df.empty or len(ts_df) < 4:
+            current = float(monthly.iloc[-1]["total_expense"]) if n_months > 0 else 0.0
             projected = sum(cat_predictions.values()) if cat_predictions else current
             projected = projected if projected > 0 else current
 
@@ -604,7 +659,7 @@ def predict_next_month():
                 n_transactions=n_transactions,
                 cv_mae=None,
                 mean_expense=mean_expense,
-                validation_method="None — insufficient calendar months",
+                validation_method="None — need at least 4 expense entries to train & validate ML",
             )
 
             return jsonify({
@@ -612,12 +667,15 @@ def predict_next_month():
                 "data": {
                     "predicted_expense":     round(max(0, projected), 2),
                     "current_month_expense": round(current, 2),
-                    "xgboost_prediction":    round(max(0, projected * 1.02), 2),
-                    "lr_prediction":         round(max(0, projected * 0.98), 2),
-                    "ensemble_prediction":   round(max(0, projected), 2),
-                    "model_used":            "Category Velocity (insufficient data for ML model)",
+                    "xgboost_prediction":    None,
+                    "lr_prediction":         None,
+                    "ensemble_prediction":   None,
+                    "baseline_prediction":   round(max(0, projected), 2),
+                    "granularity":           granularity,
+                    "model_used":            "Baseline Category Velocity (need >= 4 expense entries for ML)",
                     "months_of_history":     n_months,
                     "monthly_history":       _build_history(monthly),
+                    "series_history":        [],
                     "category_predictions":  cat_predictions,
                     "savings_prediction":    round(max(0, monthly_income - projected), 2),
                     "monthly_income":        monthly_income,
@@ -627,97 +685,94 @@ def predict_next_month():
                 }
             })
 
-        # ── Feature engineering ────────────────────────────────────────────
-        monthly["month_idx"]      = range(n_months)
-        monthly["lag1"]           = monthly["total_expense"].shift(1)
-        monthly["lag2"]           = monthly["total_expense"].shift(2)
-        monthly["lag3"]           = monthly["total_expense"].shift(3)
-        monthly["roll2_mean"]     = monthly["total_expense"].rolling(2).mean().shift(1)
-        monthly["roll3_mean"]     = monthly["total_expense"].rolling(3).mean().shift(1)
-        monthly["roll2_std"]      = monthly["total_expense"].rolling(2).std().shift(1).fillna(0)
-        monthly["income_ratio"]   = monthly.apply(
-            lambda r: r["total_expense"] / r["total_income"] if r["total_income"] > 0 else 1.0, axis=1
-        )
-        monthly["savings"]        = (monthly["total_income"] - monthly["total_expense"]).clip(lower=0)
-        monthly["month_of_year"]  = monthly["year_month"].apply(lambda p: p.month)
+        # ── Leak-free lagged feature engineering on ts_df ─────────────────
+        n_steps = len(ts_df)
+        ts_df["step_idx"]     = range(n_steps)
+        ts_df["lag1"]         = ts_df["total_expense"].shift(1)
+        ts_df["lag2"]         = ts_df["total_expense"].shift(2).fillna(ts_df["lag1"])
+        ts_df["lag3"]         = ts_df["total_expense"].shift(3).fillna(ts_df["lag2"])
+        ts_df["roll2_mean"]   = ts_df["total_expense"].rolling(2).mean().shift(1)
+        ts_df["roll3_mean"]   = ts_df["total_expense"].rolling(3).mean().shift(1).fillna(ts_df["roll2_mean"])
+        ts_df["roll2_std"]    = ts_df["total_expense"].rolling(2).std().shift(1).fillna(0)
+        ts_df["lag1_income"]  = ts_df["total_income"].shift(1).fillna(ts_df["total_income"])
 
-        feature_cols = ["month_idx", "lag1", "lag2", "lag3",
-                        "roll2_mean", "roll3_mean", "roll2_std",
-                        "total_income", "income_ratio", "savings", "month_of_year"]
-        feature_cols += [c for c in category_cols if c in monthly.columns]
+        feature_cols = [
+            "step_idx", "lag1", "lag2", "lag3",
+            "roll2_mean", "roll3_mean", "roll2_std",
+            "lag1_income", "time_unit"
+        ]
 
-        # Drop rows with missing lag1 (always the first row after shifting)
-        train_full = monthly.dropna(subset=["lag1"]).copy()
-
-        if len(train_full) < 2:
-            # Sparse — use weighted average; no ML validation possible
-            wa = float(np.average(monthly["total_expense"], weights=np.arange(1, n_months + 1)))
-            current = float(monthly.iloc[-1]["total_expense"])
-
-            reliability = _compute_reliability(
-                n_months=n_months,
-                n_transactions=n_transactions,
-                cv_mae=None,
-                mean_expense=mean_expense,
-                validation_method="None — too few rows after lag engineering",
-            )
-
-            return jsonify({
-                "status": "success",
-                "data": {
-                    "predicted_expense":     round(max(0, wa), 2),
-                    "current_month_expense": round(current, 2),
-                    "xgboost_prediction":    round(max(0, wa), 2),
-                    "lr_prediction":         round(max(0, wa), 2),
-                    "ensemble_prediction":   round(max(0, wa), 2),
-                    "model_used":            "Weighted Average (insufficient training rows)",
-                    "months_of_history":     n_months,
-                    "monthly_history":       _build_history(monthly),
-                    "category_predictions":  cat_predictions,
-                    "savings_prediction":    round(max(0, monthly_income - wa), 2),
-                    "monthly_income":        monthly_income,
-                    "evaluation_metrics":    None,
-                    "reliability":           reliability,
-                    "evaluated_at":          eval_timestamp,
-                }
-            })
-
+        train_full = ts_df.dropna(subset=["lag1"]).copy()
         feat_avail = [c for c in feature_cols if c in train_full.columns]
 
-        # ── Walk-forward time-series cross-validation ──────────────────────
-        # Train on first k months, validate on month k+1 (chronological).
-        # Requires >= 3 training rows (2 for initial train + 1 for validation).
-        cv_errors = []
-        validation_method = "None"
+        # ── Walk-forward time-series cross-validation (BOTH models) ───────
+        # Train on first k lagged rows, validate on row k+1 (strictly chronological).
+        # Start at val_idx=1 when len(train_full)==3 so >=2 folds exist for R².
+        cv_actuals = []
+        cv_preds_xgb = []
+        cv_preds_lr = []
+        oos_by_step: dict = {}
+        start_val_idx = 1 if len(train_full) == 3 else 2
+        validation_method = f"Walk-forward {granularity} time-series CV"
 
-        if len(train_full) >= 3:
-            for val_idx in range(2, len(train_full)):
-                cv_train = train_full.iloc[:val_idx]
-                cv_val   = train_full.iloc[[val_idx]]
+        for val_idx in range(start_val_idx, len(train_full)):
+            cv_train = train_full.iloc[:val_idx]
+            cv_val   = train_full.iloc[[val_idx]]
+            val_label = str(cv_val.iloc[0]["period_label"])
 
-                X_cv_train = cv_train[feat_avail].fillna(0)
-                y_cv_train = cv_train["total_expense"]
-                X_cv_val   = cv_val[feat_avail].fillna(0)
-                y_cv_val   = cv_val["total_expense"]
+            X_cv_train = cv_train[feat_avail].fillna(0)
+            y_cv_train = cv_train["total_expense"]
+            X_cv_val   = cv_val[feat_avail].fillna(0)
+            actual_cv  = float(cv_val["total_expense"].iloc[0])
 
-                try:
-                    xgb_cv = XGBRegressor(
-                        n_estimators=100, learning_rate=0.1,
-                        max_depth=2, random_state=42, verbosity=0
-                    )
-                    xgb_cv.fit(X_cv_train, y_cv_train)
-                    pred_cv   = float(xgb_cv.predict(X_cv_val)[0])
-                    actual_cv = float(y_cv_val.iloc[0])
-                    cv_errors.append(abs(pred_cv - actual_cv))
-                except Exception:
-                    pass
+            try:
+                xgb_cv = XGBRegressor(
+                    n_estimators=100, learning_rate=0.1,
+                    max_depth=2, random_state=42, verbosity=0
+                )
+                xgb_cv.fit(X_cv_train, y_cv_train)
+                pred_xgb_cv = max(0.0, float(xgb_cv.predict(X_cv_val)[0]))
 
-            if cv_errors:
-                validation_method = f"Walk-forward time-series CV ({len(cv_errors)} fold(s))"
+                cv_scaler = StandardScaler()
+                X_cv_train_s = cv_scaler.fit_transform(X_cv_train)
+                lr_cv = LinearRegression()
+                lr_cv.fit(X_cv_train_s, y_cv_train)
+                pred_lr_cv = max(0.0, float(lr_cv.predict(cv_scaler.transform(X_cv_val))[0]))
 
-        cv_mae = float(np.mean(cv_errors)) if cv_errors else None
+                cv_actuals.append(actual_cv)
+                cv_preds_xgb.append(pred_xgb_cv)
+                cv_preds_lr.append(pred_lr_cv)
+                oos_by_step[val_label] = {
+                    "xgb": round(pred_xgb_cv, 2),
+                    "lr":  round(pred_lr_cv, 2),
+                }
+            except Exception:
+                pass
 
-        # ── Train final models on all available rows ───────────────────────
+        if cv_actuals:
+            validation_method = f"Walk-forward {granularity} CV ({len(cv_actuals)} fold(s))"
+            val_mae_xgb  = _safe_float(mean_absolute_error(cv_actuals, cv_preds_xgb))
+            val_rmse_xgb = _safe_float(math.sqrt(mean_squared_error(cv_actuals, cv_preds_xgb)))
+            val_r2_xgb   = _safe_float(r2_score(cv_actuals, cv_preds_xgb)) if len(cv_actuals) >= 2 else None
+
+            val_mae_lr   = _safe_float(mean_absolute_error(cv_actuals, cv_preds_lr))
+            val_rmse_lr  = _safe_float(math.sqrt(mean_squared_error(cv_actuals, cv_preds_lr)))
+            val_r2_lr    = _safe_float(r2_score(cv_actuals, cv_preds_lr)) if len(cv_actuals) >= 2 else None
+
+            if (val_rmse_xgb or 999999) < (val_rmse_lr or 999999):
+                best_model = "XGBoost Regression"
+            elif (val_rmse_lr or 999999) < (val_rmse_xgb or 999999):
+                best_model = "Linear Regression"
+            else:
+                best_model = "XGBoost Regression" if (val_mae_xgb or 999999) <= (val_mae_lr or 999999) else "Linear Regression"
+        else:
+            val_mae_xgb = val_rmse_xgb = val_r2_xgb = None
+            val_mae_lr  = val_rmse_lr  = val_r2_lr  = None
+            best_model  = None
+
+        cv_mae = val_mae_xgb
+
+        # ── Train final models on all available lagged rows ────────────────
         X_train_full = train_full[feat_avail].fillna(0)
         y_train_full = train_full["total_expense"]
 
@@ -733,86 +788,98 @@ def predict_next_month():
         lr_model = LinearRegression()
         lr_model.fit(X_scaled, y_train_full)
 
-        # ── Build next-month feature vector ───────────────────────────────
-        last      = monthly.iloc[-1]
-        prev_last = monthly.iloc[-2]
-        series    = monthly["total_expense"].values
+        # ── Build next-step feature vector (strictly lagged) ───────────────
+        last_step = ts_df.iloc[-1]
+        prev_step = ts_df.iloc[-2]
+        series    = ts_df["total_expense"].values
 
-        next_income  = monthly_income if monthly_income > 0 else float(last["total_income"])
-        next_exp_est = float(np.average(series[-3:], weights=[0.2, 0.3, 0.5][:len(series[-3:])])) if len(series) >= 1 else float(last["total_expense"])
+        last_exp_step = float(last_step["total_expense"])
+        last_inc_step = float(last_step["total_income"])
 
         next_feat: dict = {
-            "month_idx":    n_months,
-            "lag1":         float(last["total_expense"]),
-            "lag2":         float(prev_last["total_expense"]),
-            "lag3":         float(monthly.iloc[-3]["total_expense"]) if n_months >= 3 else float(prev_last["total_expense"]),
-            "roll2_mean":   float(np.mean(series[-2:])),
-            "roll3_mean":   float(np.mean(series[-3:])) if len(series) >= 3 else float(np.mean(series)),
-            "roll2_std":    float(np.std(series[-2:])),
-            "total_income": next_income,
-            "income_ratio": next_exp_est / next_income if next_income > 0 else 1.0,
-            "savings":      max(0, next_income - next_exp_est),
-            "month_of_year": (last["year_month"] + 1).month,
+            "step_idx":    n_steps,
+            "lag1":        last_exp_step,
+            "lag2":        float(prev_step["total_expense"]),
+            "lag3":        float(ts_df.iloc[-3]["total_expense"]) if n_steps >= 3 else float(prev_step["total_expense"]),
+            "roll2_mean":  float(np.mean(series[-2:])),
+            "roll3_mean":  float(np.mean(series[-3:])) if len(series) >= 3 else float(np.mean(series)),
+            "roll2_std":   float(np.std(series[-2:])),
+            "lag1_income": last_inc_step,
+            "time_unit":   int(last_step["time_unit"]) + 1,
         }
-        for c in category_cols:
-            if c in monthly.columns:
-                next_feat[c] = float(monthly[c].ewm(span=3).mean().iloc[-1])
 
         X_next_df = pd.DataFrame([{c: next_feat.get(c, 0) for c in feat_avail}])
-        xgb_pred  = max(0.0, float(xgb_model.predict(X_next_df)[0]))
-        lr_pred   = max(0.0, float(lr_model.predict(scaler.transform(X_next_df))[0]))
+        xgb_step_pred = max(0.0, float(xgb_model.predict(X_next_df)[0]))
+        lr_step_pred  = max(0.0, float(lr_model.predict(scaler.transform(X_next_df))[0]))
+
+        # Scale step prediction to monthly total (scale_to_month == 1.0 when monthly)
+        xgb_pred = xgb_step_pred * scale_to_month
+        lr_pred  = lr_step_pred  * scale_to_month
 
         # Weighted ensemble: XGBoost 65%, Scaled LR 35%
         ensemble = 0.65 * xgb_pred + 0.35 * lr_pred
 
-        # Clamp to reasonable range (±60% of recent 3-month avg) to prevent extreme outliers
-        recent_avg = float(np.mean(series[-3:])) if len(series) >= 3 else float(np.mean(series))
-        if recent_avg > 0:
-            ensemble  = float(np.clip(ensemble, recent_avg * 0.4, recent_avg * 1.8))
-            xgb_pred  = float(np.clip(xgb_pred, recent_avg * 0.4, recent_avg * 1.8))
-            lr_pred   = float(np.clip(lr_pred,  recent_avg * 0.4, recent_avg * 1.8))
+        # ── In-sample evaluation metrics ───────────────────────────────────
+        train_preds_xgb = np.maximum(0.0, xgb_model.predict(X_train_full))
+        train_preds_lr  = np.maximum(0.0, lr_model.predict(scaler.transform(X_train_full)))
 
-        # ── In-sample evaluation metrics (for context, may be optimistic) ──
-        train_preds_xgb = xgb_model.predict(X_train_full)
-        train_preds_lr  = lr_model.predict(scaler.transform(X_train_full))
+        insample_by_step: dict = {}
+        for idx_pos, (_, row_t) in enumerate(train_full.iterrows()):
+            lbl = str(row_t["period_label"])
+            insample_by_step[lbl] = {
+                "xgb": round(float(train_preds_xgb[idx_pos]), 2),
+                "lr":  round(float(train_preds_lr[idx_pos]), 2),
+            }
 
         insample_mae_xgb  = _safe_float(mean_absolute_error(y_train_full, train_preds_xgb))
         insample_rmse_xgb = _safe_float(math.sqrt(mean_squared_error(y_train_full, train_preds_xgb)))
-        insample_r2_xgb   = _safe_float(r2_score(y_train_full, train_preds_xgb))
+        insample_r2_xgb   = _safe_float(r2_score(y_train_full, train_preds_xgb)) if len(y_train_full) >= 2 else None
         insample_mae_lr   = _safe_float(mean_absolute_error(y_train_full, train_preds_lr))
         insample_rmse_lr  = _safe_float(math.sqrt(mean_squared_error(y_train_full, train_preds_lr)))
-        insample_r2_lr    = _safe_float(r2_score(y_train_full, train_preds_lr))
+        insample_r2_lr    = _safe_float(r2_score(y_train_full, train_preds_lr)) if len(y_train_full) >= 2 else None
 
         evaluation_metrics = {
             "note": (
-                "MAE and RMSE measure prediction error in currency units. "
-                "R\u00b2 measures model fit (1.0 = perfect, 0.0 = baseline mean). "
-                "These are NOT confidence percentages. "
-                "In-sample metrics are often optimistic; cross-validation MAE is the more "
-                "honest measure of out-of-sample performance."
+                "MAE and RMSE are error metrics (NOT confidence percentages). "
+                "Walk-forward time-series cross-validation evaluates each model strictly on unseen future steps "
+                f"at {granularity} granularity using only lagged features (no target leakage)."
             ),
+            "granularity": granularity,
+            "best_model": best_model,
             "xgboost": {
-                "insample_mae":  insample_mae_xgb,
-                "insample_rmse": insample_rmse_xgb,
-                "insample_r2":   insample_r2_xgb,
+                "val_mae":       round(val_mae_xgb, 2) if val_mae_xgb is not None else None,
+                "val_rmse":      round(val_rmse_xgb, 2) if val_rmse_xgb is not None else None,
+                "val_r2":        round(val_r2_xgb, 4) if val_r2_xgb is not None else None,
+                "insample_mae":  round(insample_mae_xgb, 2) if insample_mae_xgb is not None else None,
+                "insample_rmse": round(insample_rmse_xgb, 2) if insample_rmse_xgb is not None else None,
+                "insample_r2":   round(insample_r2_xgb, 4) if insample_r2_xgb is not None else None,
             },
             "linear_regression": {
-                "insample_mae":  insample_mae_lr,
-                "insample_rmse": insample_rmse_lr,
-                "insample_r2":   insample_r2_lr,
+                "val_mae":       round(val_mae_lr, 2) if val_mae_lr is not None else None,
+                "val_rmse":      round(val_rmse_lr, 2) if val_rmse_lr is not None else None,
+                "val_r2":        round(val_r2_lr, 4) if val_r2_lr is not None else None,
+                "insample_mae":  round(insample_mae_lr, 2) if insample_mae_lr is not None else None,
+                "insample_rmse": round(insample_rmse_lr, 2) if insample_rmse_lr is not None else None,
+                "insample_r2":   round(insample_r2_lr, 4) if insample_r2_lr is not None else None,
             },
             "cross_validation": {
                 "method":  validation_method,
                 "cv_mae":  round(float(cv_mae), 2) if cv_mae is not None else None,
-                "n_folds": len(cv_errors),
+                "n_folds": len(cv_actuals),
             }
         }
+
+        series_history = _build_series_history(ts_df, oos_by_step, insample_by_step)
+        monthly_hist_out = _build_history(monthly, oos_by_step, insample_by_step) if granularity == "monthly" else _build_history(monthly)
+
+        current_month_exp = float(monthly.iloc[-1]["total_expense"]) if n_months > 0 else 0.0
+        next_income = monthly_income if monthly_income > 0 else (float(monthly.iloc[-1]["total_income"]) if n_months > 0 else 0.0)
 
         # ── Reliability score ──────────────────────────────────────────────
         reliability = _compute_reliability(
             n_months=n_months,
             n_transactions=n_transactions,
-            cv_mae=cv_mae,
+            cv_mae=(cv_mae * scale_to_month) if (cv_mae is not None and granularity != "monthly") else cv_mae,
             mean_expense=mean_expense,
             validation_method=validation_method,
         )
@@ -821,13 +888,17 @@ def predict_next_month():
             "status": "success",
             "data": {
                 "predicted_expense":     round(ensemble, 2),
-                "current_month_expense": round(float(last["total_expense"]), 2),
+                "current_month_expense": round(current_month_exp, 2),
                 "xgboost_prediction":    round(xgb_pred, 2),
                 "lr_prediction":         round(lr_pred, 2),
                 "ensemble_prediction":   round(ensemble, 2),
-                "model_used":            "XGBoost (65%) + Scaled LR (35%) Ensemble",
+                "granularity":           granularity,
+                "next_step_xgb":         round(xgb_step_pred, 2),
+                "next_step_lr":          round(lr_step_pred, 2),
+                "model_used":            f"XGBoost (65%) + Scaled LR (35%) Ensemble [{granularity}]",
                 "months_of_history":     n_months,
-                "monthly_history":       _build_history(monthly),
+                "monthly_history":       monthly_hist_out,
+                "series_history":        series_history,
                 "category_predictions":  cat_predictions,
                 "savings_prediction":    round(max(0, next_income - ensemble), 2),
                 "monthly_income":        next_income,
@@ -841,14 +912,68 @@ def predict_next_month():
         return jsonify({"status": "error", "message": f"Smart prediction failed: {str(e)}"}), 500
 
 
-def _build_history(monthly: pd.DataFrame) -> list:
+def _build_series_history(ts_df: pd.DataFrame, oos_by_step: dict = None, insample_by_step: dict = None) -> list:
+    oos_by_step = oos_by_step or {}
+    insample_by_step = insample_by_step or {}
+    rows = []
+    for _, r in ts_df.iterrows():
+        lbl = str(r["period_label"])
+        actual_exp = round(float(r["total_expense"]), 2)
+        if lbl in oos_by_step:
+            lr_p = oos_by_step[lbl]["lr"]
+            xgb_p = oos_by_step[lbl]["xgb"]
+            val_type = "out_of_sample"
+        elif lbl in insample_by_step:
+            lr_p = insample_by_step[lbl]["lr"]
+            xgb_p = insample_by_step[lbl]["xgb"]
+            val_type = "in_sample"
+        else:
+            lr_p = None
+            xgb_p = None
+            val_type = None
+
+        rows.append({
+            "period":          lbl,
+            "total_expense":   actual_exp,
+            "lr_predicted":    lr_p,
+            "xgb_predicted":   xgb_p,
+            "lr_error":        round(actual_exp - lr_p, 2) if lr_p is not None else None,
+            "xgb_error":       round(actual_exp - xgb_p, 2) if xgb_p is not None else None,
+            "validation_type": val_type,
+        })
+    return rows
+
+
+def _build_history(monthly: pd.DataFrame, oos_by_month: dict = None, insample_by_month: dict = None) -> list:
+    oos_by_month = oos_by_month or {}
+    insample_by_month = insample_by_month or {}
     rows = []
     for _, r in monthly.iterrows():
+        m_str = str(r["year_month"])
+        actual_exp = round(float(r["total_expense"]), 2)
+        if m_str in oos_by_month:
+            lr_p = oos_by_month[m_str]["lr"]
+            xgb_p = oos_by_month[m_str]["xgb"]
+            val_type = "out_of_sample"
+        elif m_str in insample_by_month:
+            lr_p = insample_by_month[m_str]["lr"]
+            xgb_p = insample_by_month[m_str]["xgb"]
+            val_type = "in_sample"
+        else:
+            lr_p = None
+            xgb_p = None
+            val_type = None
+
         rows.append({
-            "month":         str(r["year_month"]),
-            "total_expense": round(float(r["total_expense"]), 2),
-            "total_income":  round(float(r.get("total_income", 0)), 2),
-            "savings":       round(max(0, float(r.get("total_income", 0)) - float(r["total_expense"])), 2),
+            "month":           m_str,
+            "total_expense":   actual_exp,
+            "total_income":    round(float(r.get("total_income", 0)), 2),
+            "savings":         round(max(0, float(r.get("total_income", 0)) - float(r["total_expense"])), 2),
+            "lr_predicted":    lr_p,
+            "xgb_predicted":   xgb_p,
+            "lr_error":        round(actual_exp - lr_p, 2) if lr_p is not None else None,
+            "xgb_error":       round(actual_exp - xgb_p, 2) if xgb_p is not None else None,
+            "validation_type": val_type,
         })
     return rows
 

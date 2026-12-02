@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import {
-  AreaChart, Area, BarChart, Bar, ScatterChart, Scatter,
+  AreaChart, Area, BarChart, Bar, LineChart, Line, ScatterChart, Scatter,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
-  ReferenceLine
+  ReferenceLine, Legend
 } from "recharts";
 import {
   Brain, Sparkles, TrendingUp, Target, Zap,
@@ -190,6 +190,11 @@ export default function MLAnalysis() {
       name: h.month,
       expense: h.total_expense,
       income: h.total_income,
+      lr_predicted: h.lr_predicted ?? null,
+      xgb_predicted: h.xgb_predicted ?? null,
+      lr_error: h.lr_error ?? null,
+      xgb_error: h.xgb_error ?? null,
+      validation_type: h.validation_type ?? null,
       isPredicted: false,
     }));
 
@@ -198,10 +203,60 @@ export default function MLAnalysis() {
         name: "Next Month (Pred)",
         expense: smartResult.predicted_expense,
         income: smartResult.monthly_income || (history[history.length - 1]?.income || 0),
+        lr_predicted: smartResult.lr_prediction ?? null,
+        xgb_predicted: smartResult.xgboost_prediction ?? null,
+        lr_error: null,
+        xgb_error: null,
+        validation_type: null,
         isPredicted: true,
       });
     }
     return history;
+  }, [smartResult]);
+
+  // Dedicated comparison series (Actual Expense vs LR Predicted vs XGBoost Predicted)
+  // Uses adaptive series_history (monthly, weekly, daily, or transaction) when available
+  const modelComparisonChartData = useMemo(() => {
+    if (!smartResult) return [];
+    const src = (smartResult.series_history && smartResult.series_history.length > 0)
+      ? smartResult.series_history.map(s => ({
+          month: s.period,
+          actual: s.total_expense,
+          lr_predicted: s.lr_predicted ?? null,
+          xgb_predicted: s.xgb_predicted ?? null,
+          lr_error: s.lr_error ?? null,
+          xgb_error: s.xgb_error ?? null,
+          validation_type: s.validation_type ?? null,
+        }))
+      : (smartResult.monthly_history || []).map(h => ({
+          month: h.month,
+          actual: h.total_expense,
+          lr_predicted: h.lr_predicted ?? null,
+          xgb_predicted: h.xgb_predicted ?? null,
+          lr_error: h.lr_error ?? null,
+          xgb_error: h.xgb_error ?? null,
+          validation_type: h.validation_type ?? null,
+        }));
+
+    const nextLr = smartResult.granularity && smartResult.granularity !== "monthly"
+      ? (smartResult.next_step_lr ?? null)
+      : (smartResult.lr_prediction ?? null);
+    const nextXgb = smartResult.granularity && smartResult.granularity !== "monthly"
+      ? (smartResult.next_step_xgb ?? null)
+      : (smartResult.xgboost_prediction ?? null);
+
+    if (nextLr != null || nextXgb != null) {
+      src.push({
+        month: smartResult.granularity === "monthly" || !smartResult.granularity ? "Next Month (Pred)" : "Next Step (Pred)",
+        actual: null as any,
+        lr_predicted: nextLr,
+        xgb_predicted: nextXgb,
+        lr_error: null,
+        xgb_error: null,
+        validation_type: null,
+      });
+    }
+    return src;
   }, [smartResult]);
 
   const categoryBarData = useMemo(() => {
@@ -482,6 +537,68 @@ export default function MLAnalysis() {
 
               </div>
 
+              {/* Separate Model Expense Forecasts (LR vs XGBoost vs Ensemble) */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="glass-card p-5 border-l-4 border-l-sky-600">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-sky-700">
+                      Linear Regression (Expense)
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
+                      Scaled LR
+                    </span>
+                  </div>
+                  <p className="text-2xl font-black text-slate-900">
+                    {smartResult.lr_prediction != null ? `${currency}${fmt(smartResult.lr_prediction)}` : "N/A"}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {smartResult.lr_prediction != null
+                      ? "Independent next-month expense prediction (not income)"
+                      : "Need ≥ 3 calendar months to train Linear Regression"}
+                  </p>
+                </div>
+
+                <div className="glass-card p-5 border-l-4 border-l-indigo-600">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-indigo-700">
+                      XGBoost Regression (Expense)
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      Gradient Boost
+                    </span>
+                  </div>
+                  <p className="text-2xl font-black text-slate-900">
+                    {smartResult.xgboost_prediction != null ? `${currency}${fmt(smartResult.xgboost_prediction)}` : "N/A"}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {smartResult.xgboost_prediction != null
+                      ? "Independent next-month expense prediction (not income)"
+                      : "Need ≥ 3 calendar months to train XGBoost"}
+                  </p>
+                </div>
+
+                <div className="glass-card p-5 border-l-4 border-l-emerald-600">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-emerald-700">
+                      Weighted Ensemble (Expense)
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      65% XGB + 35% LR
+                    </span>
+                  </div>
+                  <p className="text-2xl font-black text-slate-900">
+                    {smartResult.ensemble_prediction != null
+                      ? `${currency}${fmt(smartResult.ensemble_prediction)}`
+                      : `${currency}${fmt(smartResult.predicted_expense)}`}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {smartResult.ensemble_prediction != null
+                      ? "Calculated as 0.65 × XGBoost + 0.35 × Linear Regression"
+                      : `Baseline fallback: ${smartResult.model_used}`}
+                  </p>
+                </div>
+              </div>
+
               {/* Main Visualizations Grid */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
 
@@ -599,6 +716,303 @@ export default function MLAnalysis() {
                   )}
                 </div>
 
+              </div>
+
+              {/* ─── Dedicated Linear Regression & XGBoost Visualizations ─── */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* 1. Linear Regression Visualization */}
+                <div className="glass-card p-6 space-y-4 border-t-4 border-t-sky-600">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <TrendingUp size={18} className="text-sky-600" />
+                        Linear Regression: Actual vs. Predicted Expenses
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Historical & next-month expense forecast using Scaled Linear Regression
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] font-bold">
+                      <span className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 border border-sky-200">
+                        Val MAE: {smartResult.evaluation_metrics?.linear_regression.val_mae != null
+                          ? `${currency}${fmt(smartResult.evaluation_metrics.linear_regression.val_mae)}`
+                          : "N/A"}
+                      </span>
+                    </div>
+                  </div>
+
+                  {smartResult.lr_prediction == null ? (
+                    <div className="h-[260px] flex flex-col items-center justify-center text-center bg-slate-50 rounded-xl p-6 border border-slate-100">
+                      <Info size={24} className="text-slate-400 mb-2" />
+                      <p className="text-xs font-bold text-slate-700">Insufficient History for Linear Regression</p>
+                      <p className="text-[11px] text-slate-500 mt-1 max-w-xs">
+                        At least 3 calendar months of expense transactions are required to train Linear Regression with lagged time-series features.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="h-[260px] w-full min-w-0">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
+                        <LineChart data={modelComparisonChartData} margin={{ top: 10, right: 16, left: 0, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                          <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{ fill: "#64748B", fontSize: 11 }} />
+                          <YAxis axisLine={false} tickLine={false} tick={{ fill: "#64748B", fontSize: 11 }} tickFormatter={(v) => `${currency}${v}`} />
+                          <Tooltip
+                            formatter={(value: any, name: string) => [value != null ? `${currency}${fmt(Number(value))}` : "N/A", name]}
+                            contentStyle={{ borderRadius: "12px", border: "none", boxShadow: "0 10px 15px -3px rgba(0,0,0,0.1)", fontSize: "12px" }}
+                          />
+                          <Legend wrapperStyle={{ fontSize: "11px" }} />
+                          <Line type="monotone" dataKey="actual" name="Actual Expense" stroke="#334155" strokeWidth={2.5} dot={{ r: 4 }} connectNulls={false} />
+                          <Line type="monotone" dataKey="lr_predicted" name="LR Predicted Expense" stroke="#0284C7" strokeWidth={2.5} strokeDasharray="5 4" dot={{ r: 4, fill: "#0284C7" }} connectNulls />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+
+                  {/* LR Prediction Error Summary */}
+                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-xs">
+                    <div className="p-2.5 rounded-lg bg-slate-50">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Latest Step Error</span>
+                      <span className="font-mono font-bold text-slate-900">
+                        {(() => {
+                          const src = (smartResult.series_history && smartResult.series_history.length > 0)
+                            ? smartResult.series_history
+                            : (smartResult.monthly_history || []);
+                          const lastWithErr = [...src].reverse().find(h => h.lr_error != null);
+                          return lastWithErr?.lr_error != null ? `${currency}${fmt(Math.abs(lastWithErr.lr_error))}` : "N/A";
+                        })()}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-50">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Val RMSE</span>
+                      <span className="font-mono font-bold text-slate-900">
+                        {smartResult.evaluation_metrics?.linear_regression.val_rmse != null
+                          ? `${currency}${fmt(smartResult.evaluation_metrics.linear_regression.val_rmse)}`
+                          : "N/A"}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-50">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Next Month (LR)</span>
+                      <span className="font-mono font-bold text-sky-700">
+                        {smartResult.lr_prediction != null ? `${currency}${fmt(smartResult.lr_prediction)}` : "N/A"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. XGBoost Regression Visualization */}
+                <div className="glass-card p-6 space-y-4 border-t-4 border-t-indigo-600">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <Cpu size={18} className="text-indigo-600" />
+                        XGBoost Regression: Actual vs. Predicted Expenses
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Historical & next-month expense forecast using XGBoost Regressor
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] font-bold">
+                      <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        Val MAE: {smartResult.evaluation_metrics?.xgboost.val_mae != null
+                          ? `${currency}${fmt(smartResult.evaluation_metrics.xgboost.val_mae)}`
+                          : "N/A"}
+                      </span>
+                    </div>
+                  </div>
+
+                  {smartResult.xgboost_prediction == null ? (
+                    <div className="h-[260px] flex flex-col items-center justify-center text-center bg-slate-50 rounded-xl p-6 border border-slate-100">
+                      <Info size={24} className="text-slate-400 mb-2" />
+                      <p className="text-xs font-bold text-slate-700">Insufficient History for XGBoost Regression</p>
+                      <p className="text-[11px] text-slate-500 mt-1 max-w-xs">
+                        At least 3 calendar months of expense transactions are required to train XGBoost with lagged time-series features.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="h-[260px] w-full min-w-0">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
+                        <LineChart data={modelComparisonChartData} margin={{ top: 10, right: 16, left: 0, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                          <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{ fill: "#64748B", fontSize: 11 }} />
+                          <YAxis axisLine={false} tickLine={false} tick={{ fill: "#64748B", fontSize: 11 }} tickFormatter={(v) => `${currency}${v}`} />
+                          <Tooltip
+                            formatter={(value: any, name: string) => [value != null ? `${currency}${fmt(Number(value))}` : "N/A", name]}
+                            contentStyle={{ borderRadius: "12px", border: "none", boxShadow: "0 10px 15px -3px rgba(0,0,0,0.1)", fontSize: "12px" }}
+                          />
+                          <Legend wrapperStyle={{ fontSize: "11px" }} />
+                          <Line type="monotone" dataKey="actual" name="Actual Expense" stroke="#334155" strokeWidth={2.5} dot={{ r: 4 }} connectNulls={false} />
+                          <Line type="monotone" dataKey="xgb_predicted" name="XGBoost Predicted Expense" stroke="#4F46E5" strokeWidth={2.5} strokeDasharray="5 4" dot={{ r: 4, fill: "#4F46E5" }} connectNulls />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+
+                  {/* XGBoost Prediction Error Summary */}
+                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-xs">
+                    <div className="p-2.5 rounded-lg bg-slate-50">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Latest Step Error</span>
+                      <span className="font-mono font-bold text-slate-900">
+                        {(() => {
+                          const src = (smartResult.series_history && smartResult.series_history.length > 0)
+                            ? smartResult.series_history
+                            : (smartResult.monthly_history || []);
+                          const lastWithErr = [...src].reverse().find(h => h.xgb_error != null);
+                          return lastWithErr?.xgb_error != null ? `${currency}${fmt(Math.abs(lastWithErr.xgb_error))}` : "N/A";
+                        })()}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-50">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Val RMSE</span>
+                      <span className="font-mono font-bold text-slate-900">
+                        {smartResult.evaluation_metrics?.xgboost.val_rmse != null
+                          ? `${currency}${fmt(smartResult.evaluation_metrics.xgboost.val_rmse)}`
+                          : "N/A"}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-50">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Next Month (XGB)</span>
+                      <span className="font-mono font-bold text-indigo-700">
+                        {smartResult.xgboost_prediction != null ? `${currency}${fmt(smartResult.xgboost_prediction)}` : "N/A"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* ─── 3. Algorithm Comparison Section (XGBoost vs Linear Regression) ─── */}
+              <div className="glass-card p-6 space-y-5 border border-slate-200">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                      <Award size={18} className="text-amber-500" />
+                      Algorithm Comparison: XGBoost Regression vs. Linear Regression
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Walk-forward chronological validation on unseen future months (strictly lagged features, zero target leakage)
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-slate-500 font-medium">Best Model (Validation):</span>
+                    {smartResult.evaluation_metrics?.best_model ? (
+                      <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {smartResult.evaluation_metrics.best_model}
+                      </span>
+                    ) : (
+                      <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                        N/A (Insufficient Validation Data)
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {!smartResult.evaluation_metrics?.best_model && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
+                    <AlertCircle size={16} className="shrink-0 text-amber-600 mt-0.5" />
+                    <div>
+                      <span className="font-bold">Dataset too small for out-of-sample model comparison: </span>
+                      Walk-forward time-series validation requires at least <strong>4 calendar months</strong> of expense history (2+ lagged training months and 1+ unseen validation month). Metrics below show <strong>N/A</strong> wherever validation data is unavailable.
+                    </div>
+                  </div>
+                )}
+
+                {/* Comparison Table: MAE, RMSE, R² */}
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 font-bold border-b border-slate-200 text-slate-700">
+                      <tr>
+                        <th className="py-3 px-4 text-left">Algorithm</th>
+                        <th className="py-3 px-4 text-right">Val MAE ({currency})</th>
+                        <th className="py-3 px-4 text-right">Val RMSE ({currency})</th>
+                        <th className="py-3 px-4 text-right">Val R² Score</th>
+                        <th className="py-3 px-4 text-right">In-Sample MAE</th>
+                        <th className="py-3 px-4 text-right">In-Sample R²</th>
+                        <th className="py-3 px-4 text-right">Next-Month Expense</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-mono">
+                      <tr className={smartResult.evaluation_metrics?.best_model === "XGBoost Regression" ? "bg-indigo-50/40" : ""}>
+                        <td className="py-3 px-4 font-sans font-semibold text-slate-900 flex items-center gap-2">
+                          <span className="w-2.5 h-2.5 rounded-full bg-indigo-600 inline-block" />
+                          XGBoost Regression
+                          {smartResult.evaluation_metrics?.best_model === "XGBoost Regression" && (
+                            <span className="text-[10px] font-black bg-emerald-500 text-white px-1.5 py-0.5 rounded">BEST</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {smartResult.evaluation_metrics?.xgboost.val_mae != null ? `${currency}${fmt(smartResult.evaluation_metrics.xgboost.val_mae)}` : "N/A"}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {smartResult.evaluation_metrics?.xgboost.val_rmse != null ? `${currency}${fmt(smartResult.evaluation_metrics.xgboost.val_rmse)}` : "N/A"}
+                        </td>
+                        <td className="py-3 px-4 text-right font-bold text-indigo-700">
+                          {smartResult.evaluation_metrics?.xgboost.val_r2 != null ? fmtMetric(smartResult.evaluation_metrics.xgboost.val_r2) : "N/A"}
+                        </td>
+                        <td className="py-3 px-4 text-right text-slate-500">
+                          {smartResult.evaluation_metrics?.xgboost.insample_mae != null ? `${currency}${fmt(smartResult.evaluation_metrics.xgboost.insample_mae)}` : "N/A"}
+                        </td>
+                        <td className="py-3 px-4 text-right text-slate-500">
+                          {smartResult.evaluation_metrics?.xgboost.insample_r2 != null ? fmtMetric(smartResult.evaluation_metrics.xgboost.insample_r2) : "N/A"}
+                        </td>
+                        <td className="py-3 px-4 text-right font-bold text-slate-900">
+                          {smartResult.xgboost_prediction != null ? `${currency}${fmt(smartResult.xgboost_prediction)}` : "N/A"}
+                        </td>
+                      </tr>
+                      <tr className={smartResult.evaluation_metrics?.best_model === "Linear Regression" ? "bg-sky-50/40" : ""}>
+                        <td className="py-3 px-4 font-sans font-semibold text-slate-900 flex items-center gap-2">
+                          <span className="w-2.5 h-2.5 rounded-full bg-sky-600 inline-block" />
+                          Linear Regression
+                          {smartResult.evaluation_metrics?.best_model === "Linear Regression" && (
+                            <span className="text-[10px] font-black bg-emerald-500 text-white px-1.5 py-0.5 rounded">BEST</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {smartResult.evaluation_metrics?.linear_regression.val_mae != null ? `${currency}${fmt(smartResult.evaluation_metrics.linear_regression.val_mae)}` : "N/A"}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {smartResult.evaluation_metrics?.linear_regression.val_rmse != null ? `${currency}${fmt(smartResult.evaluation_metrics.linear_regression.val_rmse)}` : "N/A"}
+                        </td>
+                        <td className="py-3 px-4 text-right font-bold text-sky-700">
+                          {smartResult.evaluation_metrics?.linear_regression.val_r2 != null ? fmtMetric(smartResult.evaluation_metrics.linear_regression.val_r2) : "N/A"}
+                        </td>
+                        <td className="py-3 px-4 text-right text-slate-500">
+                          {smartResult.evaluation_metrics?.linear_regression.insample_mae != null ? `${currency}${fmt(smartResult.evaluation_metrics.linear_regression.insample_mae)}` : "N/A"}
+                        </td>
+                        <td className="py-3 px-4 text-right text-slate-500">
+                          {smartResult.evaluation_metrics?.linear_regression.insample_r2 != null ? fmtMetric(smartResult.evaluation_metrics.linear_regression.insample_r2) : "N/A"}
+                        </td>
+                        <td className="py-3 px-4 text-right font-bold text-slate-900">
+                          {smartResult.lr_prediction != null ? `${currency}${fmt(smartResult.lr_prediction)}` : "N/A"}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Combined Actual vs Predicted Expense Comparison Chart */}
+                {modelComparisonChartData.length > 0 && (
+                  <div className="space-y-2 pt-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Actual vs. Predicted Expense Comparison (Linear Regression vs. XGBoost)
+                    </h4>
+                    <div className="h-[280px] w-full min-w-0">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
+                        <LineChart data={modelComparisonChartData} margin={{ top: 10, right: 20, left: 0, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                          <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{ fill: "#64748B", fontSize: 11 }} />
+                          <YAxis axisLine={false} tickLine={false} tick={{ fill: "#64748B", fontSize: 11 }} tickFormatter={(v) => `${currency}${v}`} />
+                          <Tooltip
+                            formatter={(value: any, name: string) => [value != null ? `${currency}${fmt(Number(value))}` : "N/A", name]}
+                            contentStyle={{ borderRadius: "12px", border: "none", boxShadow: "0 10px 15px -3px rgba(0,0,0,0.1)", fontSize: "12px" }}
+                          />
+                          <Legend wrapperStyle={{ fontSize: "12px" }} />
+                          <Line type="monotone" dataKey="actual" name="Actual Expense" stroke="#0F172A" strokeWidth={3} dot={{ r: 4, fill: "#0F172A" }} connectNulls={false} />
+                          <Line type="monotone" dataKey="lr_predicted" name="Linear Regression" stroke="#0284C7" strokeWidth={2.5} strokeDasharray="5 4" dot={{ r: 4, fill: "#0284C7" }} connectNulls />
+                          <Line type="monotone" dataKey="xgb_predicted" name="XGBoost Regression" stroke="#4F46E5" strokeWidth={2.5} strokeDasharray="2 2" dot={{ r: 4, fill: "#4F46E5" }} connectNulls />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Evaluation Metrics & Reliability Detail Panel */}
@@ -736,6 +1150,20 @@ export default function MLAnalysis() {
               <span className="inline-block px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-semibold text-slate-700">
                 Supports .CSV • Automatic Feature Detection
               </span>
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleLoadKaggle();
+                  }}
+                  disabled={customLoading}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-brand-accent text-xs font-bold border border-indigo-200 transition-all cursor-pointer"
+                >
+                  <Database size={14} />
+                  <span>{customLoading ? "Loading Sample..." : "Load Sample Dataset (test_dataset.csv)"}</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -947,18 +1375,25 @@ export default function MLAnalysis() {
                 </div>
 
                 <div className="h-80 w-full min-w-0">
-                  <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
                     {chartTab === "avp" ? (
                       <ScatterChart margin={{ top: 20, right: 20, bottom: 20, left: 10 }}>
                         <CartesianGrid strokeDasharray="3 3" opacity={0.5} />
                         <XAxis dataKey="actual" name="Actual" type="number" tick={{ fontSize: 11 }} />
                         <YAxis dataKey="predicted" name="Predicted" type="number" tick={{ fontSize: 11 }} />
                         <Tooltip cursor={{ strokeDasharray: "3 3" }} />
+                        <Legend wrapperStyle={{ fontSize: "12px" }} />
                         <Scatter
                           name="XGBoost Predictions"
                           data={trainResult.charts.actual_vs_predicted_xgb}
                           fill="#4F46E5"
-                          opacity={0.7}
+                          opacity={0.75}
+                        />
+                        <Scatter
+                          name="Linear Regression Predictions"
+                          data={trainResult.charts.actual_vs_predicted_lr}
+                          fill="#0284C7"
+                          opacity={0.65}
                         />
                       </ScatterChart>
                     ) : chartTab === "residuals" ? (
@@ -968,11 +1403,18 @@ export default function MLAnalysis() {
                         <YAxis dataKey="residual" name="Residual" type="number" tick={{ fontSize: 11 }} />
                         <ReferenceLine y={0} stroke="#EF4444" strokeDasharray="3 3" />
                         <Tooltip cursor={{ strokeDasharray: "3 3" }} />
+                        <Legend wrapperStyle={{ fontSize: "12px" }} />
                         <Scatter
                           name="XGBoost Residuals"
                           data={trainResult.charts.residuals_xgb}
-                          fill="#10B981"
-                          opacity={0.7}
+                          fill="#4F46E5"
+                          opacity={0.75}
+                        />
+                        <Scatter
+                          name="Linear Regression Residuals"
+                          data={trainResult.charts.residuals_lr}
+                          fill="#0284C7"
+                          opacity={0.65}
                         />
                       </ScatterChart>
                     ) : (

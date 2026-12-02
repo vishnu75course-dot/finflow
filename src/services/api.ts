@@ -109,8 +109,8 @@ export async function sendChatMessage(
   message: string,
   history: { role: string; text: string }[],
   accessToken: string,
-  contextData?: { transactions?: any[]; budgets?: any[]; goals?: any[]; user?: any }
-): Promise<{ reply: string }> {
+  _contextData?: { transactions?: any[]; budgets?: any[]; goals?: any[]; user?: any }
+): Promise<{ reply: string; error?: string; quotaExceeded?: boolean }> {
   try {
     const res = await fetch(`${API_BASE}/ai/chat`, {
       method: 'POST',
@@ -118,15 +118,25 @@ export async function sendChatMessage(
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${accessToken}`
       },
-      body: JSON.stringify({ message, history, ...contextData }),
+      body: JSON.stringify({ message, history }),
     });
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
+    if (!res.ok || data.status === 'error') {
+      const errMsg = data.message || `Request failed (HTTP ${res.status}).`;
+      return {
+        reply: errMsg,
+        error: errMsg,
+        quotaExceeded: Boolean((data as any).quotaExceeded) || res.status === 429,
+      };
+    }
     return {
-      reply: data.reply || data.message || "I've reviewed your request. What financial question can I help you with?"
+      reply: (data as any).reply || data.message || "I've reviewed your request. What financial question can I help you with?"
     };
-  } catch (error) {
+  } catch {
+    const errMsg = "I'm currently having trouble connecting. Please check your server connection and try again.";
     return {
-      reply: "I'm currently having trouble connecting. Please check your server connection and try again.",
+      reply: errMsg,
+      error: errMsg,
     };
   }
 }

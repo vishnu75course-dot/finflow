@@ -65,19 +65,55 @@ export interface ReliabilityResult {
   explanation: string;
 }
 
+export interface ModelEvalScores {
+  val_mae: number | null;
+  val_rmse: number | null;
+  val_r2: number | null;
+  insample_mae: number | null;
+  insample_rmse: number | null;
+  insample_r2: number | null;
+}
+
 export interface EvaluationMetrics {
   note: string;
-  xgboost: { insample_mae: number | null; insample_rmse: number | null; insample_r2: number | null };
-  linear_regression: { insample_mae: number | null; insample_rmse: number | null; insample_r2: number | null };
+  best_model: string | null;
+  xgboost: ModelEvalScores;
+  linear_regression: ModelEvalScores;
   cross_validation: { method: string; cv_mae: number | null; n_folds: number };
+}
+
+export interface MonthlyHistoryPoint {
+  month: string;
+  total_expense: number;
+  total_income: number;
+  savings: number;
+  lr_predicted?: number | null;
+  xgb_predicted?: number | null;
+  lr_error?: number | null;
+  xgb_error?: number | null;
+  validation_type?: "out_of_sample" | "in_sample" | null;
+}
+
+export interface SeriesHistoryPoint {
+  period: string;
+  total_expense: number;
+  lr_predicted?: number | null;
+  xgb_predicted?: number | null;
+  lr_error?: number | null;
+  xgb_error?: number | null;
+  validation_type?: "out_of_sample" | "in_sample" | null;
 }
 
 export interface SmartPredictResult {
   predicted_expense: number;
   current_month_expense: number;
-  xgboost_prediction: number;
-  lr_prediction: number;
-  ensemble_prediction: number;
+  xgboost_prediction: number | null;
+  lr_prediction: number | null;
+  ensemble_prediction: number | null;
+  baseline_prediction?: number | null;
+  granularity?: "monthly" | "weekly" | "daily" | "transaction" | "insufficient";
+  next_step_xgb?: number | null;
+  next_step_lr?: number | null;
   /** @deprecated Use reliability.reliability_score instead */
   confidence_pct?: number;
   model_used: string;
@@ -85,7 +121,8 @@ export interface SmartPredictResult {
   months_of_history: number;
   /** @deprecated Use months_of_history instead */
   months_trained?: number;
-  monthly_history: { month: string; total_expense: number; total_income: number; savings: number }[];
+  monthly_history: MonthlyHistoryPoint[];
+  series_history?: SeriesHistoryPoint[];
   category_predictions: Record<string, number>;
   savings_prediction: number;
   monthly_income: number;
